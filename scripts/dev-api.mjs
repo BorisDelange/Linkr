@@ -6,8 +6,9 @@
 // anyone remembering which pair belongs to which. Extra CLI args win, so
 // `npm run dev:api -- --port 8123` still overrides.
 //
-// Uses apps/api/.venv/bin/uvicorn by path rather than the one on PATH: the
-// venv is per-worktree and usually not activated in the shell.
+// Uses the venv's uvicorn (bin/ on POSIX, Scripts\ on Windows) by path rather
+// than the one on PATH: the venv is per-worktree and usually not activated in
+// the shell.
 
 import { spawn } from 'child_process'
 import { existsSync, readFileSync } from 'fs'
@@ -28,7 +29,10 @@ function readEnvValue(key) {
 
 const port = process.env.API_PORT || readEnvValue('API_PORT') || '8000'
 
-const venvUvicorn = path.join(repoRoot, 'apps/api/.venv/bin/uvicorn')
+const venvUvicorn =
+  process.platform === 'win32'
+    ? path.join(repoRoot, 'apps/api/.venv/Scripts/uvicorn.exe')
+    : path.join(repoRoot, 'apps/api/.venv/bin/uvicorn')
 const uvicorn = existsSync(venvUvicorn) ? venvUvicorn : 'uvicorn'
 if (uvicorn === 'uvicorn') {
   console.warn('⚠  apps/api/.venv not found — falling back to uvicorn on PATH')
