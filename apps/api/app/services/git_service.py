@@ -30,6 +30,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import zipfile
 import zlib
@@ -428,11 +429,31 @@ def _git_env() -> dict:
     - GIT_ALLOW_PROTOCOL + http.followRedirects=false: whatever path reaches git,
       it only speaks https/ssh, and a redirect cannot carry a request past the
       internal-host check (which resolved the original host only).
+    - Windows: SYSTEMROOT (networking) and the schannel TLS backend.
     """
     import os
 
+    config = [
+        # No ambient credentials: disable keychain/cache/store helpers.
+        ("credential.helper", ""),
+        # We ignore user gitconfig, so pin the default branch (git would
+        # otherwise fall back to 'master' on `git init`).
+        ("init.defaultBranch", "main"),
+        ("http.followRedirects", "false"),
+    ]
+    platform_env: dict[str, str] = {}
+    if sys.platform == "win32":
+        # Without SYSTEMROOT, Winsock cannot initialise and every https remote
+        # fails as "Could not resolve host".
+        platform_env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        # Verify TLS against the Windows certificate store, which carries the
+        # CA of an inspecting proxy (hospital networks); the user gitconfig
+        # that usually sets this is ignored above.
+        config.append(("http.sslBackend", "schannel"))
+
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        **platform_env,
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_ASKPASS": "true",
         # LFS content comes only through _lfs_pull, which checks where it is sent.
@@ -440,17 +461,10 @@ def _git_env() -> dict:
         # No user/system gitconfig → no inherited credential.helper.
         "HOME": "/nonexistent-linkr-git-home",
         "GIT_CONFIG_NOSYSTEM": "1",
-        # Inject config for every invocation, independent of any machine config:
-        #  0) credential.helper='' — disable keychain/cache/store (no ambient creds)
-        #  1) init.defaultBranch=main — we ignore user gitconfig, so pin the default
-        #     branch (git would otherwise fall back to 'master' on `git init`).
-        "GIT_CONFIG_COUNT": "3",
-        "GIT_CONFIG_KEY_0": "credential.helper",
-        "GIT_CONFIG_VALUE_0": "",
-        "GIT_CONFIG_KEY_1": "init.defaultBranch",
-        "GIT_CONFIG_VALUE_1": "main",
-        "GIT_CONFIG_KEY_2": "http.followRedirects",
-        "GIT_CONFIG_VALUE_2": "false",
+        # Injected for every invocation, independent of any machine config.
+        "GIT_CONFIG_COUNT": str(len(config)),
+        **{f"GIT_CONFIG_KEY_{i}": key for i, (key, _) in enumerate(config)},
+        **{f"GIT_CONFIG_VALUE_{i}": value for i, (_, value) in enumerate(config)},
         # http only reaches git once _require_network_remote let it through, i.e.
         # for a host listed in LINKR_GIT_ALLOWED_HOSTS.
         "GIT_ALLOW_PROTOCOL": ":".join(

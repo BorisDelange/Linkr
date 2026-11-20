@@ -406,6 +406,23 @@ def test_only_https_and_ssh_remotes_pass(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_git_env_keeps_windows_networking_and_cert_store(monkeypatch, platform):
+    import app.services.git_service as g
+
+    monkeypatch.setattr(g.sys, "platform", platform)
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    env = g._git_env()
+    config = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
+    assert config["credential.helper"] == ""
+    if platform == "win32":
+        assert env["SYSTEMROOT"] == r"C:\Windows"
+        assert config["http.sslBackend"] == "schannel"
+    else:
+        assert "SYSTEMROOT" not in env
+        assert "http.sslBackend" not in config
+
+
 async def test_clone_and_verify_need_a_write_permission(client, db, tmp_path):
     admin = await _bootstrap_admin(client)
     ws = (await client.post(f"{API}/workspaces", headers=admin, json={"name": {"en": "WS"}})).json()["id"]
