@@ -5,7 +5,7 @@
 // Implemented here rather than with `concurrently` so the monorepo root needs no
 // dependency of its own, and so the banner can print this worktree's real URL.
 
-import { spawn } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
 import { existsSync, readFileSync } from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -45,15 +45,21 @@ const procs = [
   },
 ]
 
+const isWindows = process.platform === 'win32'
+
 const children = procs.map(({ label, color, cmd, args, env }) => {
   // detached makes each child lead its own process group, so stopping can signal
   // the whole group: killing the npm wrapper alone leaves vite and uvicorn — the
-  // processes actually holding the ports — running.
-  const child = spawn(cmd, args, {
+  // processes actually holding the ports — running. Windows has no process
+  // groups (stopAll uses taskkill /T there), and npm is npm.cmd, which Node only
+  // runs through a shell; args are constants, so the shell sees no user input.
+  const child = spawn(isWindows ? [cmd, ...args].join(' ') : cmd, isWindows ? [] : args, {
     cwd: repoRoot,
     env: { ...process.env, ...env },
     stdio: ['inherit', 'pipe', 'pipe'],
-    detached: true,
+    detached: !isWindows,
+    shell: isWindows,
+    windowsHide: true,
   })
   const prefix = `${color}${label.padEnd(3)}\x1b[0m │ `
   for (const stream of [child.stdout, child.stderr]) {
@@ -79,6 +85,12 @@ const stopAll = (signal = 'SIGTERM') => {
   if (stopping) return
   stopping = true
   for (const child of children) {
+    if (isWindows) {
+      if (child.exitCode === null && child.pid) {
+        spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+      }
+      continue
+    }
     // Negative pid = the whole process group (see detached above). Already-dead
     // groups throw ESRCH, which is exactly the case we want to ignore.
     try {
