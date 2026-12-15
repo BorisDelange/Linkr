@@ -45,6 +45,7 @@ import structlog
 
 from app.config import settings
 from app.core import path_ids, safe_zip
+from app.core.tls import forge_verify
 from app.services.export_layout import ENTITY_MANIFEST
 
 logger = structlog.get_logger()
@@ -782,7 +783,9 @@ def _lfs_pull_http(repo: Path, remote_url: str, include: str | None) -> str | No
     try:
         _reject_internal_host(batch_url)
         oids = list(pointers)
-        with httpx.Client(timeout=httpx.Timeout(_LFS_TIMEOUT, connect=30), follow_redirects=False) as client:
+        with httpx.Client(
+            timeout=httpx.Timeout(_LFS_TIMEOUT, connect=30), follow_redirects=False, verify=forge_verify()
+        ) as client:
             for start in range(0, len(oids), _LFS_BATCH_SIZE):
                 wanted = [{"oid": oid, "size": pointers[oid][0]} for oid in oids[start:start + _LFS_BATCH_SIZE]]
                 res = client.post(
@@ -886,7 +889,9 @@ def _lfs_push_http(repo: Path, push_url: str, commit: str, base: str | None) -> 
     try:
         _reject_internal_host(batch_url)
         oids = list(objects)
-        with httpx.Client(timeout=httpx.Timeout(_LFS_TIMEOUT, connect=30), follow_redirects=False) as client:
+        with httpx.Client(
+            timeout=httpx.Timeout(_LFS_TIMEOUT, connect=30), follow_redirects=False, verify=forge_verify()
+        ) as client:
             for start in range(0, len(oids), _LFS_BATCH_SIZE):
                 wanted = [{"oid": oid, "size": objects[oid]} for oid in oids[start:start + _LFS_BATCH_SIZE]]
                 res = client.post(

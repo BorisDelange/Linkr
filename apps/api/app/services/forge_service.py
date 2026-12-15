@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from app.core.tls import forge_verify
 from app.services import git_service
 
 ForgeKind = Literal["gitlab", "github"]
@@ -65,7 +66,9 @@ def _client(token: str | None, kind: ForgeKind | None = None) -> httpx.AsyncClie
             headers["Authorization"] = f"Bearer {token}"
         else:
             headers["PRIVATE-TOKEN"] = token
-    return httpx.AsyncClient(headers=headers, timeout=_TIMEOUT, transport=_transport, follow_redirects=False)
+    return httpx.AsyncClient(
+        headers=headers, timeout=_TIMEOUT, transport=_transport, follow_redirects=False, verify=forge_verify()
+    )
 
 
 async def detect(remote_url: str, token: str | None) -> Forge:
