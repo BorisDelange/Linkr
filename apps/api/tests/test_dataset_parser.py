@@ -315,6 +315,13 @@ def test_convert_to_parquet_matches_python_path(tmp_path, opts):
     assert duckdb.sql(f"SELECT * FROM read_parquet('{dest}')").fetchall() == py_rows
 
 
+def test_infer_types_sql_without_headers_still_counts_rows():
+    con = duckdb.connect()
+    assert dataset_parser._infer_types_sql(con, "range(3)", []) == ([], 3)
+    # DuckDB 2 blocks a connection whose last result was not read to the end.
+    assert con.execute("SELECT 1").fetchall() == [(1,)]
+
+
 def test_preview_native_parquet_keeps_timestamps(tmp_path):
     p = tmp_path / "events.parquet"
     duckdb.sql(

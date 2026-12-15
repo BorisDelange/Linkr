@@ -307,7 +307,7 @@ def _infer_types_sql(
     A column is a type iff EVERY present value satisfies it. Empty string and NA
     tokens count as null (matching the Python coercion). Returns (types, rows)."""
     if not headers:
-        return [], int(con.sql(f"SELECT count(*) FROM {reader}").fetchone()[0])
+        return [], int(con.sql(f"SELECT count(*) FROM {reader}").fetchall()[0][0])
     bool_tokens = ", ".join(f"'{t}'" for t in _BOOL_TOKENS)
     na_set = normalize_na_values(na_values)
     parts = []
@@ -335,9 +335,11 @@ def _infer_types_sql(
         )
     aliased = ", ".join(f"{_quote_ident(h)} AS {_quote_ident(f'col{i}')}"
                         for i, h in enumerate(headers))
+    # fetchall(), not fetchone(): DuckDB 2 dropped fetchone() on relations, and
+    # execute().fetchone() leaves the result open, blocking the connection's next query.
     row = con.sql(
         f"SELECT {', '.join(parts)}, count(*) FROM (SELECT {aliased} FROM {reader})"
-    ).fetchone()
+    ).fetchall()[0]
 
     types: list[str] = []
     for i in range(len(headers)):
