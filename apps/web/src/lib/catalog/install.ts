@@ -24,7 +24,7 @@ import { applyClonedEntity, collectGitLinkedEntities, parseWorkspaceZip } from '
 import type { GitLinkedEntity, ParsedWorkspaceZip } from '@/lib/entity-io'
 import { findLineageMatch, workspaceLanding, type ImportTarget } from '@/lib/import-identity'
 import { importWorkspaceTree } from '@/lib/workspace-import'
-import { gitCloneToZip, gitSetSyncState } from '@/lib/api/git'
+import { gitCloneToZip, gitSetSyncState, type LfsMissing } from '@/lib/api/git'
 import { anchorClonedEntity } from '@/lib/git-clone-anchor'
 import { normalizeGitUrl } from '@/lib/git-clone'
 import { isServerMode } from '@/lib/api-client'
@@ -247,6 +247,8 @@ export interface PreparedInstall {
   /** Id declared by the repo — the id an overwrite would replace. */
   repoId: string
   oid: string | null
+  /** LFS data files the server could not fetch, left out of `zip`. */
+  lfsMissing?: LfsMissing | null
   /** Some local row of this type already uses `repoId` (same OR unrelated entity). */
   idCollision: boolean
   /**
@@ -354,6 +356,7 @@ export async function prepareCatalogInstall(
         blob: cloned.blob,
         repoId,
         oid: cloned.oid,
+        lfsMissing: cloned.lfsMissing,
         // Any row holding the id blocks reuse, wherever it lives.
         idCollision: found != null,
         collisionElsewhere: found != null && !inTargetWorkspace,
@@ -628,6 +631,8 @@ export async function cloneWorkspaceChildren(
           name: child.name,
           reason: applied.context ? i18n.t('catalog.install_child_missing', { file: applied.context, detail }) : detail,
         })
+      } else if (cloned.lfsMissing) {
+        failed.push({ name: child.name, reason: describeLfsMissing(cloned.lfsMissing) })
       }
     } catch (err) {
       failed.push({ name: child.name, reason: err instanceof Error ? err.message : String(err) })
@@ -739,5 +744,18 @@ export async function commitCatalogInstall(
   // later — same as the workspace-import clone loop.
   await anchorClonedEntity(entry.type, id, branch, oid)
 
-  return { ok: true, id, ...(aliasRenamed ? { aliasRenames: [aliasRenamed] } : {}) }
+  return {
+    ok: true,
+    id,
+    ...(aliasRenamed ? { aliasRenames: [aliasRenamed] } : {}),
+    ...(prepared.lfsMissing ? { warning: describeLfsMissing(prepared.lfsMissing) } : {}),
+  }
+}
+
+/** What to tell the user about LFS data files a clone left out, and why. */
+export function describeLfsMissing(missing: LfsMissing): string {
+  return i18n.t('catalog.install_lfs_missing', {
+    count: missing.count,
+    reason: i18n.t(`catalog.lfs_missing_reason.${missing.reason}`),
+  })
 }

@@ -4615,6 +4615,14 @@
     "install_child_bad_url": "L’URL de son dépôt n’est pas une adresse https:// ou ssh.",
     "install_child_too_large": "L’archive est trop volumineuse pour être installée.",
     "install_child_missing": "{{file}} manquant. {{detail}}",
+    "install_lfs_missing_one": "{{count}} fichier de données n’a pas pu être téléchargé : {{reason}}. Réinstallez-le une fois la cause corrigée.",
+    "install_lfs_missing_other": "{{count}} fichiers de données n’ont pas pu être téléchargés : {{reason}}. Réinstallez-le une fois la cause corrigée.",
+    "lfs_missing_reason": {
+      "lfs-missing": "git-lfs n’est pas installé sur le serveur, ce qu’exige un dépôt ssh",
+      "auth": "le dépôt a refusé les identifiants",
+      "tls": "le serveur ne reconnaît pas le certificat qu’on lui présente (un proxy qui inspecte le HTTPS ?)",
+      "download": "le téléchargement a échoué (réseau, ou fichiers absents de la forge)"
+    },
     "install_tree_no_manifest": "Ce dépôt n’a pas de {{file}} : rien ne déclare ce qu’il est ni comment il s’appelle.",
     "install_tree_contains": "Il contient : {{files}}.",
     "install_tree_preset_no_ddl": "Ce modèle de schéma n’a pas de {{file}} : il installerait des tables sans colonnes.",

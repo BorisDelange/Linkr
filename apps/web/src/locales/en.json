@@ -4615,6 +4615,14 @@
     "install_child_bad_url": "Its repository URL is not an https:// or ssh address.",
     "install_child_too_large": "The archive is too large to install.",
     "install_child_missing": "Missing {{file}}. {{detail}}",
+    "install_lfs_missing_one": "{{count}} data file could not be downloaded: {{reason}}. Reinstall it once that is fixed.",
+    "install_lfs_missing_other": "{{count}} data files could not be downloaded: {{reason}}. Reinstall it once that is fixed.",
+    "lfs_missing_reason": {
+      "lfs-missing": "the server has no git-lfs, which an ssh repository needs",
+      "auth": "the repository refused the credentials",
+      "tls": "the server does not trust the certificate it was shown (a proxy inspecting HTTPS?)",
+      "download": "the download failed (network, or files missing on the forge)"
+    },
     "install_tree_no_manifest": "This repository has no {{file}}: nothing declares what it is or what it is called.",
     "install_tree_contains": "It contains: {{files}}.",
     "install_tree_preset_no_ddl": "This schema preset has no {{file}}, so it would install tables with no columns.",

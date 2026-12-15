@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { META_FILE, freshId, idOf, isCloneableChildUrl, isSameEntity, resolveInstallIdentity, type ExistingRow } from './install'
+import {
+  META_FILE,
+  describeLfsMissing,
+  freshId,
+  idOf,
+  isCloneableChildUrl,
+  isSameEntity,
+  resolveInstallIdentity,
+  type ExistingRow,
+} from './install'
 import { ENTRY_TYPES, type CatalogEntry } from './types'
 
 function entry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
@@ -189,6 +198,24 @@ describe('isCloneableChildUrl', () => {
   it('refuses other schemes, local paths and non-strings', () => {
     for (const url of ['http://gitlab.com/g/r', 'file:///srv/repo', '/srv/repo', 'ext::sh -c id', 'gitlab.com/g/r', '', undefined, 42]) {
       expect(isCloneableChildUrl(url)).toBe(false)
+    }
+  })
+})
+
+describe('describeLfsMissing', () => {
+  it('names how many data files are missing and why', () => {
+    const text = describeLfsMissing({ count: 33, reason: 'tls' })
+    expect(text).toContain('33 data files')
+    expect(text).toContain('certificate')
+  })
+
+  it('agrees in number with a single file', () => {
+    expect(describeLfsMissing({ count: 1, reason: 'lfs-missing' })).toContain('1 data file could not')
+  })
+
+  it('has a translated reason for every reason the server sends', () => {
+    for (const reason of ['lfs-missing', 'auth', 'tls', 'download'] as const) {
+      expect(describeLfsMissing({ count: 2, reason })).not.toContain('lfs_missing_reason')
     }
   })
 })

@@ -296,24 +296,48 @@ export async function gitHostTokenStatus(url: string): Promise<GitHostTokenStatu
   return apiRequest<GitHostTokenStatus>(`/git/host-token?url=${encodeURIComponent(url)}`)
 }
 
+const LFS_MISSING_REASONS = ['lfs-missing', 'auth', 'tls', 'download'] as const
+export type LfsMissingReason = (typeof LFS_MISSING_REASONS)[number]
+
+/** LFS data files a server-side clone could not fetch, and left out of its ZIP. */
+export interface LfsMissing {
+  count: number
+  reason: LfsMissingReason
+}
+
+/** The clone's `X-Git-Lfs-Missing` header (`<count>;<reason>`), or null when
+ *  nothing was left out. An unknown reason reads as a plain download failure. */
+export function parseLfsMissing(header: string | null): LfsMissing | null {
+  if (!header) return null
+  const [rawCount, rawReason] = header.split(';')
+  const count = Number(rawCount)
+  if (!Number.isInteger(count) || count <= 0) return null
+  const reason = LFS_MISSING_REASONS.find((r) => r === rawReason?.trim()) ?? 'download'
+  return { count, reason }
+}
+
+// TODO(lfs): only the catalog install reports `lfsMissing`; the manual git import,
+// workspace reinstall, content retry and data-dictionary clones still ignore it.
 /** Clone a remote server-side, returning its content as a ZIP Blob for import,
  *  plus the cloned HEAD oid (so the import can anchor the new entity's sync
- *  state to it — see gitSetSyncState). The server lets a user fetch a remote only
- *  for a workspace they can write in (or, with none, when they may create
- *  workspaces), hence `workspaceId` — usually the active one. */
+ *  state to it — see gitSetSyncState) and the LFS files it left out. The server
+ *  lets a user fetch a remote only for a workspace they can write in (or, with
+ *  none, when they may create workspaces), hence `workspaceId` — usually the
+ *  active one. */
 export async function gitCloneToZip(
   url: string,
   branch: string,
   token: string | undefined,
   workspaceId: string | undefined,
-): Promise<{ blob: Blob; oid: string | null }> {
+): Promise<{ blob: Blob; oid: string | null; lfsMissing: LfsMissing | null }> {
   const res = await apiFetchFollowing('/api/v1/git/clone', {
     method: 'POST',
     body: JSON.stringify({ url, branch, token: token || undefined, workspaceId }),
   })
   if (!res.ok) throw await gitError(res)
   const oid = res.headers.get('X-Git-Cloned-Oid')
-  return { blob: await res.blob(), oid }
+  const lfsMissing = parseLfsMissing(res.headers.get('X-Git-Lfs-Missing'))
+  return { blob: await res.blob(), oid, lfsMissing }
 }
 
 export interface GitPullSide {
