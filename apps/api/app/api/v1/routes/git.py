@@ -2064,7 +2064,7 @@ async def clone(
 
     async def work() -> Response:
         try:
-            data, cloned_oid = await git_service.clone_to_zip(
+            data, cloned_oid, lfs_shortfall = await git_service.clone_to_zip(
                 body.url, body.branch or "main", token
             )
         except git_service.GitError as exc:
@@ -2082,6 +2082,10 @@ async def clone(
         # how this header stayed unreadable, leaving every pull unanchored.
         if cloned_oid:
             headers["X-Git-Cloned-Oid"] = cloned_oid
+        # "<count>;<reason>": the LFS data files left out of the ZIP, which the
+        # import names instead of reporting a complete entity.
+        if lfs_shortfall:
+            headers["X-Git-Lfs-Missing"] = lfs_shortfall.header()
         return Response(content=data, media_type="application/zip", headers=headers)
 
     # A repository with LFS data takes minutes: past `deferred.WAIT_SECONDS` the

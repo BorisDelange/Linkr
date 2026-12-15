@@ -244,8 +244,11 @@ app.add_middleware(
     #                        entity to it; unexposed, the client read null and the
     #                        anchor never moved, so a completed pull still reported
     #                        "behind" and blocked the next push with "pull first".
+    #   x-git-lfs-missing  — the LFS data files a /git/clone left out, and why.
     #   x-request-id       — see core/audit.request_id.
-    expose_headers=["x-file-name", "x-git-cloned-oid", audit.REQUEST_ID_HEADER, PROJECTS_LEFT_OUT_HEADER],
+    expose_headers=[
+        "x-file-name", "x-git-cloned-oid", "x-git-lfs-missing", audit.REQUEST_ID_HEADER, PROJECTS_LEFT_OUT_HEADER,
+    ],
 )
 app.add_middleware(SecurityHeadersMiddleware)
 # Outermost, so a request refused by any layer below is still logged.

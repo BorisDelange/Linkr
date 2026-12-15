@@ -106,6 +106,129 @@ class TestLfsPullFailureClassification:
         assert git_service._lfs_pull(Path("/tmp/x"), None, "ssh://git@example.org/x.git") == "other"
 
 
+class TestCloneLfsShortfall:
+    """An http(s) clone fetches its LFS objects itself, so it needs no git-lfs
+    binary; whatever stays unfetched is dropped AND reported, with why, instead of
+    the entity importing as complete while its data is missing."""
+
+    URL = "https://framagit.org/g/db.git"
+
+    def _repo(self, tmp_path):
+        (tmp_path / ".gitattributes").write_text("*.parquet filter=lfs diff=lfs merge=lfs -text\n")
+        (tmp_path / "person.parquet").write_bytes(POINTER)
+        return tmp_path
+
+    def _patch(self, monkeypatch, *, has_lfs, pull):
+        from app.services import git_service
+
+        runs, pulls = [], []
+        monkeypatch.setattr(git_service, "_has_git_lfs", lambda: has_lfs)
+        monkeypatch.setattr(git_service, "_run", lambda repo, *args, **kw: runs.append(args) or "")
+
+        def fake_pull(repo, token, url, include=None):
+            pulls.append(url)
+            return pull(repo)
+
+        monkeypatch.setattr(git_service, "_lfs_pull", fake_pull)
+        return runs, pulls
+
+    def test_https_resolves_without_the_git_lfs_binary(self, tmp_path, monkeypatch):
+        from app.services import git_service
+
+        def resolve(repo):
+            (repo / "person.parquet").write_bytes(b"PAR1" + b"\x00" * 64)
+
+        runs, pulls = self._patch(monkeypatch, has_lfs=False, pull=resolve)
+        repo = self._repo(tmp_path)
+        assert git_service._resolve_clone_lfs(repo, self.URL, self.URL, None) is None
+        assert pulls == [self.URL]
+        assert ("lfs", "install", "--local") not in runs
+        assert (repo / "person.parquet").read_bytes().startswith(b"PAR1")
+
+    def test_ssh_without_git_lfs_reports_the_dropped_files(self, tmp_path, monkeypatch):
+        from app.services import git_service
+
+        _runs, pulls = self._patch(monkeypatch, has_lfs=False, pull=lambda repo: None)
+        repo = self._repo(tmp_path)
+        url = "ssh://git@framagit.org/g/db.git"
+        assert git_service._resolve_clone_lfs(repo, url, url, None) == git_service.LfsShortfall(1, "lfs-missing")
+        assert pulls == []
+        assert not (repo / "person.parquet").exists()
+
+    def test_ssh_with_git_lfs_installs_its_filter_first(self, tmp_path, monkeypatch):
+        from app.services import git_service
+
+        runs, _pulls = self._patch(monkeypatch, has_lfs=True, pull=lambda repo: None)
+        url = "ssh://git@framagit.org/g/db.git"
+        git_service._resolve_clone_lfs(self._repo(tmp_path), url, url, None)
+        assert ("lfs", "install", "--local") in runs
+
+    def test_a_refused_certificate_is_named(self, tmp_path, monkeypatch):
+        from app.services import git_service
+
+        self._patch(monkeypatch, has_lfs=False, pull=lambda repo: "tls")
+        shortfall = git_service._resolve_clone_lfs(self._repo(tmp_path), self.URL, self.URL, None)
+        assert shortfall == git_service.LfsShortfall(1, "tls")
+        assert shortfall.header() == "1;tls"
+
+    def test_an_unexplained_leftover_is_a_download_failure(self, tmp_path, monkeypatch):
+        from app.services import git_service
+
+        self._patch(monkeypatch, has_lfs=True, pull=lambda repo: "other")
+        shortfall = git_service._resolve_clone_lfs(self._repo(tmp_path), self.URL, self.URL, None)
+        assert shortfall == git_service.LfsShortfall(1, "download")
+
+    def test_a_tree_without_gitattributes_is_left_alone(self, tmp_path, monkeypatch):
+        from app.services import git_service
+
+        _runs, pulls = self._patch(monkeypatch, has_lfs=False, pull=lambda repo: "other")
+        (tmp_path / "entity.json").write_text("{}")
+        assert git_service._resolve_clone_lfs(tmp_path, self.URL, self.URL, None) is None
+        assert pulls == []
+
+
+class TestTlsFailureIsToldApart:
+    def _connect_error(self, cause):
+        import httpx
+
+        try:
+            try:
+                raise cause
+            except Exception as inner:
+                raise httpx.ConnectError("connect failed") from inner
+        except httpx.ConnectError as outer:
+            return outer
+
+    def test_a_certificate_error_under_httpx_is_tls(self):
+        import ssl
+
+        from app.services import git_service
+
+        err = self._connect_error(ssl.SSLCertVerificationError("self-signed certificate in certificate chain"))
+        assert git_service._is_tls_failure(err)
+
+    def test_a_plain_network_error_is_not(self):
+        from app.services import git_service
+
+        assert not git_service._is_tls_failure(self._connect_error(OSError("could not resolve host")))
+
+    def test_the_http_download_reports_tls(self, tmp_path, monkeypatch):
+        import ssl
+
+        from app.services import git_service
+
+        err = self._connect_error(ssl.SSLCertVerificationError("self-signed certificate in certificate chain"))
+
+        def client(**_kw):
+            raise err
+
+        monkeypatch.setattr(git_service, "_reject_internal_host", lambda url: None)
+        monkeypatch.setattr(git_service.httpx, "Client", client)
+        (tmp_path / ".git").mkdir()
+        (tmp_path / "person.parquet").write_bytes(POINTER)
+        assert git_service._lfs_pull(tmp_path, None, "https://framagit.org/g/db.git") == "tls"
+
+
 class TestLfsEndpointIsTheRemotes:
     """LFS objects come from the checked remote's own endpoint: a repository's
     committed `.lfsconfig` never chooses where the server sends a request."""
@@ -190,7 +313,7 @@ class TestLfsEndpointIsTheRemotes:
         port, hits, close = self._listener()
         try:
             remote = self._repo_naming_its_own_lfs_server(tmp_path, port)
-            data, _oid = await git_service.clone_to_zip(remote, "main", None)
+            data, _oid, _shortfall = await git_service.clone_to_zip(remote, "main", None)
         finally:
             close()
 

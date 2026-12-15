@@ -389,6 +389,23 @@ async def test_clone_refuses_local_and_non_network_remotes(client, tmp_path, mon
     assert r.status_code == 400
 
 
+@pytest.mark.parametrize("shortfall", [None, ("33", "tls")])
+async def test_clone_names_the_lfs_files_it_left_out(client, monkeypatch, shortfall):
+    from app.services import git_service
+
+    async def fake_clone(url, branch, token):
+        missing = git_service.LfsShortfall(int(shortfall[0]), shortfall[1]) if shortfall else None
+        return git_service.ClonedTree(b"PK\x05\x06" + b"\x00" * 18, "abc123", missing)
+
+    monkeypatch.setattr(git_service, "clone_to_zip", fake_clone)
+    admin = await _bootstrap_admin(client)
+    r = await client.post(
+        f"{API}/git/clone", headers=admin, json={"url": "https://framagit.org/g/db.git", "branch": "main"}
+    )
+    assert r.status_code == 200
+    assert r.headers.get("x-git-lfs-missing") == (";".join(shortfall) if shortfall else None)
+
+
 def test_only_https_and_ssh_remotes_pass(monkeypatch):
     from app.services import git_service as g
 

@@ -29,6 +29,7 @@ import ipaddress
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,9 @@ import zlib
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -812,10 +815,23 @@ def _lfs_pull_http(repo: Path, remote_url: str, include: str | None) -> str | No
                     list(pool.map(fetch, res.json()["objects"]))
     except (httpx.HTTPError, GitError, _LfsTransferRefused, KeyError, TypeError, ValueError, OSError) as exc:
         logger.warning("git lfs download failed: %s", _scrub(str(exc), parts.password))
-        return "other"
+        return "tls" if _is_tls_failure(exc) else "other"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return None
+
+
+def _is_tls_failure(exc: BaseException) -> bool:
+    """Whether a failed download came down to TLS (an untrusted certificate, a
+    proxy's own CA): httpx keeps the ssl error as the cause of its own."""
+    visited: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in visited:
+        if isinstance(current, ssl.SSLError):
+            return True
+        visited.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _lfs_new_objects(repo: Path, commit: str, base: str | None) -> dict[str, int]:
@@ -921,16 +937,23 @@ def _push_env(repo: Path, push_url: str, commit: str, base: str | None) -> dict:
     return env
 
 
+def _lfs_over_http(remote_url: str) -> bool:
+    return urlsplit(remote_url).scheme in ("http", "https")
+
+
 def _lfs_pull(repo: Path, token: str | None, remote_url: str, include: str | None = None) -> str | None:
     """Download this repo's LFS objects from `remote_url`'s own LFS endpoint (with
     the credentials it carries). Returns None on success, else why it failed.
 
     ``"auth"`` when the LFS batch API refused the credentials — the caller can
-    retry anonymously, which is what a public repo needs. ``"other"`` for anything
-    else (network, missing objects, timeout). Never raises: the tree and its
-    metadata are still worth returning without the large files.
+    retry anonymously, which is what a public repo needs. ``"tls"`` when an http(s)
+    download failed on the certificate. ``"other"`` for anything else (network,
+    missing objects, timeout). Never raises: the tree and its metadata are still
+    worth returning without the large files.
+
+    Only an ssh remote needs the git-lfs binary: http(s) objects are fetched here.
     """
-    if urlsplit(remote_url).scheme in ("http", "https"):
+    if _lfs_over_http(remote_url):
         return _lfs_pull_http(repo, remote_url, include)
     try:
         proc = subprocess.run(
@@ -1378,12 +1401,14 @@ def _materialize_at(
     if not target.is_file():
         return None
     data = target.read_bytes()
-    if data[:40].startswith(b"version https://git-lfs") and _has_git_lfs():
+    over_http = _lfs_over_http(remote_url)
+    if data[:40].startswith(b"version https://git-lfs") and (over_http or _has_git_lfs()):
         # The pointer needs smudging. `lfs pull` fetches via the origin remote,
         # which _ensure_repo set WITHOUT credentials — point it at the tokenized
         # URL for the pull, then restore the clean URL (mirrors clone_to_zip).
         ls_url = _with_credentials(remote_url, token)
-        _run(repo, "lfs", "install", "--local", check=False)
+        if not over_http:
+            _run(repo, "lfs", "install", "--local", check=False)
         _run(repo, "remote", "set-url", "origin", ls_url, check=False)
         try:
             _lfs_pull(repo, token, ls_url, include=path)
@@ -2439,20 +2464,81 @@ async def verify_remote(url: str, token: str | None) -> dict:
     return await asyncio.to_thread(work)
 
 
-async def clone_to_zip(url: str, branch: str, token: str | None) -> tuple[bytes, str | None]:
-    """Shallow-clone a remote into a temp dir and return (zip_bytes, cloned_oid).
+@dataclass(frozen=True)
+class LfsShortfall:
+    """LFS-tracked files a clone could not fetch, dropped from its tree.
+
+    `reason`: lfs-missing (an ssh remote and no git-lfs binary), auth, tls
+    (the certificate was refused) or download (anything else)."""
+
+    count: int
+    reason: str
+
+    def header(self) -> str:
+        return f"{self.count};{self.reason}"
+
+
+class ClonedTree(NamedTuple):
+    data: bytes
+    oid: str | None
+    lfs_shortfall: LfsShortfall | None
+
+
+def _resolve_clone_lfs(repo: Path, cleaned: str, clone_url: str, token: str | None) -> LfsShortfall | None:
+    """Replace the clone's LFS pointers by their content; what could not be fetched
+    is dropped and reported.
+
+    _git_env() isolates git from the host config, so the smudge filter never ran
+    during the clone: a tracked file would otherwise land in the ZIP as a 3-line
+    pointer and import as an empty source. Best-effort: a partial LFS failure must
+    not lose the rest of the tree."""
+    if not (repo / ".gitattributes").is_file():
+        return None
+    over_http = _lfs_over_http(cleaned)
+    if over_http or _has_git_lfs():
+        if not over_http:
+            _run(repo, "lfs", "install", "--local", check=False)
+        failure = _lfs_pull(repo, token, clone_url)
+        # LFS authenticates separately from git itself, against the repo's own
+        # /info/lfs batch API — and GitLab rejects the `oauth2:<token>` form there
+        # that it accepts for clone. So a PUBLIC repo cloned WITH a stored token
+        # (any token for that host, saved for an unrelated private repo) cloned
+        # fine and then failed every LFS object with "Authentication required".
+        # Retry anonymously: a public repo needs no credentials, and this is
+        # exactly the case where they are what breaks it.
+        if failure == "auth" and token:
+            _run(repo, "remote", "set-url", "origin", cleaned, check=False)
+            failure = _lfs_pull(repo, None, cleaned)
+    else:
+        logger.warning(
+            "git-lfs is not installed; every LFS-tracked file in %s stays a pointer "
+            "and is left out of the import", _scrub(cleaned, token),
+        )
+        failure = "lfs-missing"
+    # Whatever the reason, an unresolved pointer must not be handed back as if it
+    # were the file: it imports as a 130-byte blob that every reader then fails
+    # on, far from here and with nothing naming the cause.
+    dropped = _drop_unresolved_lfs_pointers(repo)
+    if not dropped:
+        return None
+    return LfsShortfall(dropped, failure if failure in ("lfs-missing", "auth", "tls") else "download")
+
+
+async def clone_to_zip(url: str, branch: str, token: str | None) -> ClonedTree:
+    """Shallow-clone a remote into a temp dir and return its tree as a ZIP.
 
     Used by the import flow in server mode (replaces the in-browser
     isomorphic-git clone, so no CORS proxy is needed). The .git dir is excluded
-    — the caller treats the result as an importable export tree. `cloned_oid` is
+    — the caller treats the result as an importable export tree. `oid` is
     the HEAD commit of the clone, so the caller can anchor the new entity's
     git_sync_state to it (it IS the base we imported from → later pushes to the
-    same remote are detected as "behind" against this anchor).
+    same remote are detected as "behind" against this anchor). `lfs_shortfall`
+    says which LFS files were left out, so the import can say so too.
     """
     if branch:
         _safe_ref(branch)
 
-    def work() -> tuple[bytes, str | None]:
+    def work() -> ClonedTree:
         import tempfile
 
         tmp = Path(tempfile.mkdtemp(prefix="linkr-clone-"))
@@ -2471,37 +2557,7 @@ async def clone_to_zip(url: str, branch: str, token: str | None) -> tuple[bytes,
             if proc.returncode != 0:
                 raise _failure(proc.stderr.strip(), token, [cleaned])
             repo = tmp / "repo"
-            # Resolve Git LFS pointers to their real content. _git_env() isolates git
-            # from the host config (HOME=/nonexistent, GIT_CONFIG_NOSYSTEM), so the
-            # LFS smudge filter never ran during clone — a tracked file (e.g. a large
-            # source-concepts.csv) would otherwise land in the ZIP as a 3-line pointer
-            # and import as an empty source. Install the filter locally and pull the
-            # blobs, reusing the tokenized origin URL for the private LFS endpoint.
-            # Best-effort: a partial LFS failure must not lose the rest of the tree.
-            if (repo / ".gitattributes").is_file():
-                if not _has_git_lfs():
-                    logger.warning(
-                        "git-lfs is not installed; every LFS-tracked file in %s stays a "
-                        "pointer and will import as unreadable content", _scrub(cleaned, token),
-                    )
-                else:
-                    _run(repo, "lfs", "install", "--local", check=False)
-                    failure = _lfs_pull(repo, token, clone_url)
-                    # LFS authenticates separately from git itself, against the
-                    # repo's own /info/lfs batch API — and GitLab rejects the
-                    # `oauth2:<token>` form there that it accepts for clone. So a
-                    # PUBLIC repo cloned WITH a stored token (any token for that
-                    # host, saved for an unrelated private repo) cloned fine and
-                    # then failed every LFS object with "Authentication required".
-                    # Retry anonymously: a public repo needs no credentials, and
-                    # this is exactly the case where they are what breaks it.
-                    if failure == "auth" and token:
-                        _run(repo, "remote", "set-url", "origin", cleaned, check=False)
-                        failure = _lfs_pull(repo, None, cleaned)
-                # Whatever the reason, an unresolved pointer must not be handed back as
-                # if it were the file: it imports as a 130-byte blob that every reader
-                # then fails on, far from here and with nothing naming the cause.
-                _drop_unresolved_lfs_pointers(repo)
+            shortfall = _resolve_clone_lfs(repo, cleaned, clone_url, token)
             cloned_oid = _run(repo, "rev-parse", "HEAD", check=False).strip() or None
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -2509,7 +2565,7 @@ async def clone_to_zip(url: str, branch: str, token: str | None) -> tuple[bytes,
                     zf.write(p, p.relative_to(repo).as_posix())
                     if buf.tell() > settings.max_export_tree_memory_mb * 1024 * 1024:
                         raise _too_large("the repository is too large to clone here", _MEMORY_BOUND)
-            return buf.getvalue(), cloned_oid
+            return ClonedTree(buf.getvalue(), cloned_oid, shortfall)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

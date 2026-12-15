@@ -969,8 +969,9 @@ async def test_clone_to_zip_returns_head_oid():
         pushed = await g.commit_push(getter, "u", _zip({"project.json": '{"a":1}'}), "main", "seed", remote, None)
         head = pushed["commit"]["oid"]
 
-        data, oid = await g.clone_to_zip(remote, "main", None)
+        data, oid, lfs_shortfall = await g.clone_to_zip(remote, "main", None)
         assert oid == head
+        assert lfs_shortfall is None
         # The ZIP carries the tree without .git.
         names = zipfile.ZipFile(io.BytesIO(data)).namelist()
         assert "project.json" in names and not any(n.startswith(".git/") for n in names)
