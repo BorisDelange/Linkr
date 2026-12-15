@@ -26,7 +26,9 @@ dependencies = [
     "bcrypt>=4.0,<4.1",
     "python-multipart>=0.0.9",
     "structlog>=24.0",
-    "duckdb>=1.0",
+    # Below 2 until the remaining execute().fetchone() calls are ported: DuckDB 2
+    # keeps an unread result open and refuses the connection's next query.
+    "duckdb>=1.0,<2",
     # Oracle's own driver, thin mode (no Oracle Client): pushed-down Oracle queries.
     "oracledb>=26.0.1",
     # DuckDB imports it to hand TIMESTAMP WITH TIME ZONE values to Python; it is
