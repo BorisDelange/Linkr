@@ -9,6 +9,8 @@
  * renaming or re-describing a plugin does not change its identity.
  */
 
+import { sha256Hex } from '@/lib/sha256'
+
 /** Deep-sort object keys for canonical JSON representation. */
 function sortKeys(value: unknown): unknown {
   if (value === null || value === undefined) return value
@@ -60,10 +62,5 @@ export async function computePluginContentHash(
 
   // Build canonical JSON and hash
   const canonical = JSON.stringify(sortKeys(functional))
-  const data = new TextEncoder().encode(canonical)
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data)
-
-  // Convert to hex string
-  const hashArray = Array.from(new Uint8Array(hashBuffer))
-  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('')
+  return sha256Hex(new TextEncoder().encode(canonical))
 }

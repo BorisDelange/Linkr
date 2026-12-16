@@ -20,6 +20,7 @@ import { effectiveMapping, withoutFreeSql } from '@/lib/schema-classes/overrides
 import { classRelation } from '@/lib/schema-classes/relations'
 import { localized } from '@/lib/localized'
 import { createConcurrencyLimit } from '@/lib/concurrency-limit'
+import { sha256Hex } from '@/lib/sha256'
 import { useAppStore, stampAuthored, stampLineage } from '@/stores/app-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { isExternalEngine } from '@/lib/database-engines'
@@ -517,10 +518,7 @@ export const useDataSourceStore = create<DataSourceState>((set, get) => ({
           let dedupRef: string | undefined
           let bytesToStore: ArrayBuffer = data
           if (source.isVocabularyReference) {
-            const hashBuffer = await crypto.subtle.digest('SHA-256', data)
-            contentHash = Array.from(new Uint8Array(hashBuffer))
-              .map((b) => b.toString(16).padStart(2, '0'))
-              .join('')
+            contentHash = await sha256Hex(new Uint8Array(data))
             const canonical = await getStorage().files.findByHash(contentHash)
             if (canonical) {
               dedupRef = canonical.id
