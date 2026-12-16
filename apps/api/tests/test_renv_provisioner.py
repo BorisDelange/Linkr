@@ -3,6 +3,7 @@ and list_packages reflects the full lockfile tree. R is not shelled out — `_ru
 is captured — so these run without renv installed."""
 
 import json
+import shutil
 
 import pytest
 
@@ -319,3 +320,28 @@ def test_without_a_mirror_a_restore_reads_the_lockfile_as_it_is(tmp_path, monkey
     argv = _captured_restore(monkeypatch)
     assert R.asyncio.run(R.build("p")).ok
     assert "renv::restore(lockfile='renv.lock'" in argv[0][-1]
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript not installed")
+def test_sandbox_follows_an_r_upgrade(monkeypatch, tmp_path):
+    """Links left by a previous R, its library removed or still there, point to the
+    current one afterwards; the previous library keeps its files."""
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+    monkeypatch.setattr(R.project_fs, "r_sandbox", lambda: sandbox)
+    previous = tmp_path / "previous-r" / "stats"
+    previous.mkdir(parents=True)
+    (previous / "DESCRIPTION").write_text("Package: stats\n")
+    (sandbox / "stats").symlink_to(previous)
+    (sandbox / "methods").symlink_to(tmp_path / "removed-r" / "methods")
+
+    R.ensure_r_sandbox()
+
+    for name in ("stats", "methods"):
+        assert (sandbox / name / "DESCRIPTION").is_file()
+        assert tmp_path not in (sandbox / name).resolve().parents
+    assert (previous / "DESCRIPTION").is_file()
+
+    links = {p.name: p.lstat().st_ino for p in sandbox.iterdir()}
+    R.ensure_r_sandbox()
+    assert {p.name: p.lstat().st_ino for p in sandbox.iterdir()} == links

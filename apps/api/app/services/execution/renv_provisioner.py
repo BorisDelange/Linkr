@@ -610,7 +610,9 @@ def ensure_r_sandbox(on_log=None) -> None:
     sandbox). An isolated kernel replaces .Library with this sandbox, so base tooling
     (stats, methods, MASS, …) resolves while contributed packages in the same system
     directory (the macOS R.framework case) do NOT. Idempotent: skips packages already
-    linked. Cheap once populated."""
+    linked to the current R. A link to another R is replaced: an R upgrade moves its
+    library (Homebrew's path holds the version), and the old link, dangling or not,
+    would leave the kernel without `methods`, dead at launch."""
     import subprocess
 
     sandbox = str(project_fs.r_sandbox()).replace("\\", "/")
@@ -621,10 +623,11 @@ def ensure_r_sandbox(on_log=None) -> None:
         "ip <- installed.packages(lib.loc = .Library, priority = c('base','recommended')); "
         "for (i in seq_len(nrow(ip))) { "
         "  pkg <- ip[i,'Package']; from <- file.path(ip[i,'LibPath'], pkg); to <- file.path(.sb, pkg); "
+        "  old <- Sys.readlink(to); if (!is.na(old) && nzchar(old) && old != from) unlink(to); "
         "  if (!file.exists(to)) file.symlink(from, to) } })"
     ) % sandbox
     try:
-        subprocess.run(
+        res = subprocess.run(
             [settings.rscript_bin, "--vanilla", "-e", code],
             capture_output=True, text=True, timeout=_R_EDIT_TIMEOUT,
             env=child_env(provision=True),
@@ -632,6 +635,9 @@ def ensure_r_sandbox(on_log=None) -> None:
     except (subprocess.SubprocessError, OSError) as e:
         if on_log is not None:
             on_log(f"R sandbox ensure failed: {e}")
+        return
+    if res.returncode != 0 and on_log is not None:
+        on_log(f"R sandbox ensure failed (exit {res.returncode}): {res.stderr[-2000:]}")
 
 
 def ensure_kernel_r_lib(on_log=None) -> None:
