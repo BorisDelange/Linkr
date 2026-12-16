@@ -83,7 +83,7 @@ From a terminal, without adding anything to the workspace:
 ```bash
 git -C ../linkr-agent-a status
 git -C ../linkr-agent-a diff
-git diff feature/fastapi-backend...feature/agent-a   # branches are shared
+git diff dev...feature/agent-a   # branches are shared
 ```
 
 ## Merging back
@@ -94,7 +94,7 @@ safe there, since it cannot see anyone else's files. Commits live in the shared
 
 ```bash
 git log --oneline feature/agent-a
-git diff feature/fastapi-backend...feature/agent-a
+git diff dev...feature/agent-a
 ```
 
 **The merge happens from the main worktree**, not from the agent's: git refuses
@@ -106,7 +106,7 @@ npm run worktree:remove -- agent-a --branch
 ```
 
 The other direction — pulling recent main-branch commits *into* a worktree — is
-the agent's to run, from its own directory: `git merge feature/fastapi-backend`.
+the agent's to run, from its own directory: `git merge dev`.
 Worth doing when the branch has been open a while, since the worktree started
 from whatever commit was current at creation.
 

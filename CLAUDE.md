@@ -91,7 +91,7 @@ Commit on your own branch as you go. **You cannot merge into the main branch
 yourself** — it is checked out in the user's worktree, so git will refuse; tell
 them the `git merge <your-branch>` and `worktree:remove` commands to run once the
 work is done. Pulling their recent commits *into* your worktree is yours to do:
-`git merge feature/fastapi-backend`.
+`git merge dev`.
 
 Two consequences worth knowing: a branch can only be checked out in one worktree
 at a time (so each agent needs its own branch), and a new worktree checks the

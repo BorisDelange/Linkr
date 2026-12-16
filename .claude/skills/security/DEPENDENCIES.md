@@ -4,11 +4,11 @@ You are triaging the advisories that affect Linkr's dependencies. The user is **
 
 ## Two sources, and which one to trust on a branch
 
-**Dependabot alerts only scan the repository's default branch (`main`).** They ignore every feature branch, so they lag the work by a whole release: a dependency already fixed on `feature/fastapi-backend` keeps showing as open, and a vulnerable one added there does not show at all. GitHub has no setting to point alerts at another branch; the only lever is the mirror's default branch (below).
+**Dependabot alerts only scan the repository's default branch (`main`).** They ignore every other branch, so they lag the work by a whole release: a dependency already fixed on `dev` keeps showing as open, and a vulnerable one added there does not show at all. GitHub has no setting to point alerts at another branch; the only lever is the mirror's default branch (below).
 
 So the **primary source is a local scan of the branch you are on**, which reads its lockfiles directly (Step 0). Dependabot is the second net, and the place where alerts are dismissed for the record.
 
-If the user wants the GitHub Security page itself to follow the development branch: on the GitHub mirror, *Settings → General → Default branch* → `feature/fastapi-backend` (GitHub is only a clone mirror, nothing else depends on its default branch). Dependabot then re-scans that branch. Switch it back to `main` at the end of the cycle if the user prefers; say so, do not do it yourself.
+If the user wants the GitHub Security page itself to follow the development branch: on the GitHub mirror, *Settings → General → Default branch* → `dev` (GitHub is only a clone mirror, nothing else depends on its default branch). Dependabot then re-scans that branch. Switch it back to `main` at the end of the cycle if the user prefers; say so, do not do it yourself.
 
 ## Step 0 — Scan the current branch locally
 

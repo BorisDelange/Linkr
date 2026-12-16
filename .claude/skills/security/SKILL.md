@@ -33,7 +33,7 @@ A vulnerability in Linkr itself — from an audit, a code review, a report — s
 **local until the release that fixes it has its images on Docker Hub**.
 
 Why: the repository is public (framagit, mirrored on GitHub) and instances only
-change when they pull a new image. A fix pushed to `feature/fastapi-backend` names
+change when they pull a new image. A fix pushed to `dev` names
 the flaw, its file and its test, while every deployed instance still runs it — for
 as long as the next release takes.
 
