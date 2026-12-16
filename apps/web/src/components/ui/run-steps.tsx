@@ -94,8 +94,8 @@ export function RunSteps({ steps, className }: { steps: readonly RunStepItem[]; 
                   {step.label}
                 </span>
                 <span className="flex-1" />
-                {active && step.startedAt != null && (
-                  <span className="text-[10px] tabular-nums text-muted-foreground">{formatDuration(Math.max(0, now - step.startedAt))}</span>
+                {active && step.startedAt != null && now - step.startedAt >= 1000 && (
+                  <span className="text-[10px] tabular-nums text-muted-foreground">{formatDuration(now - step.startedAt)}</span>
                 )}
                 {step.progress && step.status !== 'skipped' && units && (
                   <span className="text-[10px] tabular-nums text-muted-foreground">

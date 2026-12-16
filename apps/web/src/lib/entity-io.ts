@@ -5214,8 +5214,9 @@ export interface GitLinkedEntity {
  * List every entity in a parsed workspace ZIP that carries a git link.
  * These import as metadata only — their full content stays in the linked repo
  * until cloned (the portal build does this; the app can offer a best-effort clone).
+ * `language` is the one their names are read in.
  */
-export function collectGitLinkedEntities(parsed: ParsedWorkspaceZip): GitLinkedEntity[] {
+export function collectGitLinkedEntities(parsed: ParsedWorkspaceZip, language = 'en'): GitLinkedEntity[] {
   const out: GitLinkedEntity[] = []
   // Every kind keys on `entityId` before its local `id`, and that order is the
   // whole point: a git-linked entity exports as a POINTER, which carries no
@@ -5234,18 +5235,18 @@ export function collectGitLinkedEntities(parsed: ParsedWorkspaceZip): GitLinkedE
     if (cfg?.url && id) out.push({ type, id, lineageId, name, url: cfg.url, branch: cfg.branch || 'main' })
   }
   for (const e of parsed.projectEntries) {
-    push('project', e.project.uid, resolveProjectName(e.project), resolveGitRemote(e.project) ?? undefined)
+    push('project', e.project.uid, localized(e.project.name, language) || resolveProjectName(e.project), resolveGitRemote(e.project) ?? undefined)
   }
-  for (const { collection } of parsed.sqlCollections) push('sql-collection', collection.entityId ?? collection.id, localized(collection.name, 'en'), resolveGitRemote(collection) ?? undefined, collection.lineageId)
-  for (const { pipeline } of parsed.etlPipelines) push('etl-pipeline', pipeline.entityId ?? pipeline.id, localized(pipeline.name, 'en'), resolveGitRemote(pipeline) ?? undefined, pipeline.lineageId)
-  for (const { project } of parsed.mappingProjects) push('mapping-project', project.entityId ?? project.id, localized(project.name, 'en'), resolveGitRemote(project) ?? undefined, project.lineageId)
-  for (const cat of parsed.catalogs) push('data-catalog', cat.entityId ?? cat.id, localized(cat.name, 'en'), resolveGitRemote(cat) ?? undefined, cat.lineageId)
-  for (const { ruleSet } of parsed.dqRuleSets) push('dq-rule-set', ruleSet.entityId ?? ruleSet.id, localized(ruleSet.name, 'en'), resolveGitRemote(ruleSet) ?? undefined, ruleSet.lineageId)
-  for (const sp of parsed.schemas) push('schema-preset', sp.entityId ?? sp.id ?? sp.presetId, localized(sp.mapping?.presetLabel, 'en') || sp.entityId || sp.presetId || sp.id || '', resolveGitRemote(sp) ?? undefined, sp.lineageId)
+  for (const { collection } of parsed.sqlCollections) push('sql-collection', collection.entityId ?? collection.id, localized(collection.name, language), resolveGitRemote(collection) ?? undefined, collection.lineageId)
+  for (const { pipeline } of parsed.etlPipelines) push('etl-pipeline', pipeline.entityId ?? pipeline.id, localized(pipeline.name, language), resolveGitRemote(pipeline) ?? undefined, pipeline.lineageId)
+  for (const { project } of parsed.mappingProjects) push('mapping-project', project.entityId ?? project.id, localized(project.name, language), resolveGitRemote(project) ?? undefined, project.lineageId)
+  for (const cat of parsed.catalogs) push('data-catalog', cat.entityId ?? cat.id, localized(cat.name, language), resolveGitRemote(cat) ?? undefined, cat.lineageId)
+  for (const { ruleSet } of parsed.dqRuleSets) push('dq-rule-set', ruleSet.entityId ?? ruleSet.id, localized(ruleSet.name, language), resolveGitRemote(ruleSet) ?? undefined, ruleSet.lineageId)
+  for (const sp of parsed.schemas) push('schema-preset', sp.entityId ?? sp.id ?? sp.presetId, localized(sp.mapping?.presetLabel, language) || sp.entityId || sp.presetId || sp.id || '', resolveGitRemote(sp) ?? undefined, sp.lineageId)
   // Databases were the one declared type never collected here, so a linked one
   // was imported but its repo never cloned.
   for (const ds of parsed.databases) {
-    push('database', ds.entityId ?? ds.id, localized(ds.name, 'en') || ds.entityId || ds.id || '', resolveGitRemote(ds) ?? undefined, ds.lineageId)
+    push('database', ds.entityId ?? ds.id, localized(ds.name, language) || ds.entityId || ds.id || '', resolveGitRemote(ds) ?? undefined, ds.lineageId)
   }
   return out
 }

@@ -14,6 +14,7 @@
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { commitCatalogInstall, prepareCatalogInstall, type InstallFailure, type PreparedInstall } from '@/lib/catalog/install'
+import { applyInstallEvent, type InstallProgress, type OnInstallEvent } from '@/lib/catalog/install-progress'
 import { refreshStoresAfterInstall } from '@/lib/catalog/refresh'
 import { useAppStore } from '@/stores/app-store'
 import type { InstalledInfo } from '@/lib/catalog/installed'
@@ -38,6 +39,8 @@ export interface CatalogReinstall {
 export interface CatalogInstallState {
   /** Entry currently being cloned/written — the card shows a spinner for it. */
   busyId: string | null
+  /** Where the current install stands, kept once it has ended. */
+  progress: InstallProgress | null
   /** Already-installed entry awaiting confirmation. */
   reinstall: CatalogReinstall | null
   /** Cloned repo awaiting a duplicate-or-overwrite answer. */
@@ -84,15 +87,21 @@ export function useCatalogInstall(
   const language = useAppStore((s) => s.language)
 
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [progress, setProgress] = useState<InstallProgress | null>(null)
   const [reinstall, setReinstall] = useState<CatalogReinstall | null>(null)
   const [conflict, setConflict] = useState<PreparedInstall | null>(null)
   const [failure, setFailure] = useState<CatalogInstallFailure | null>(null)
+
+  const onEvent = useCallback<OnInstallEvent>((event) => {
+    const now = Date.now()
+    setProgress((p) => applyInstallEvent(p, event, now))
+  }, [])
 
   const commit = useCallback(
     async (prepared: PreparedInstall, duplicate: boolean) => {
       setBusyId(prepared.entry.id)
       try {
-        const result = await commitCatalogInstall(prepared, workspaceId, language, duplicate)
+        const result = await commitCatalogInstall(prepared, workspaceId, language, duplicate, onEvent)
         if (!result.ok) {
           setFailure({ entry: prepared.entry, detail: result.error ?? failureText(t, result.failure) })
           return
@@ -127,18 +136,19 @@ export function useCatalogInstall(
         setBusyId(null)
       }
     },
-    [workspaceId, language, t, onInstalled],
+    [workspaceId, language, t, onInstalled, onEvent],
   )
 
   /** Clone and write. Assumes any confirmation has already been given. */
   const run = useCallback(
     async (entry: CatalogEntry, duplicate = false, answered = false) => {
       setFailure(null)
+      setProgress(null)
       setBusyId(entry.id)
       try {
         // Clone first, then check for a collision: the id that decides it is declared
         // by the repo, so it is not knowable before the clone.
-        const prep = await prepareCatalogInstall(entry, workspaceId)
+        const prep = await prepareCatalogInstall(entry, workspaceId, onEvent)
         if (!prep.ok) {
           setFailure({ entry, detail: prep.error ?? failureText(t, prep.failure) })
           return
@@ -158,7 +168,7 @@ export function useCatalogInstall(
         setBusyId((id) => (id === entry.id ? null : id))
       }
     },
-    [t, commit, workspaceId],
+    [t, commit, workspaceId, onEvent],
   )
 
   const install = useCallback(
@@ -201,6 +211,7 @@ export function useCatalogInstall(
 
   return {
     busyId,
+    progress,
     reinstall,
     conflict,
     failure,

@@ -29,6 +29,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { CatalogInstallOutcome } from '@/features/catalog/CatalogInstallDialog'
+import { InstallProgressSteps } from '@/features/catalog/InstallProgressSteps'
 import { useCatalogInstall } from '@/features/catalog/use-catalog-install'
 import { useCatalog } from '@/hooks/use-catalog'
 import { DEFAULT_CATALOG } from '@/lib/catalog/settings'
@@ -155,6 +156,13 @@ export function DefaultDataStep({ onDone }: DefaultDataStepProps) {
             />
             <span className="font-medium text-foreground">{t('setup.data_install')}</span>
           </label>
+        )}
+
+        {/* Kept after a partial install: its lines say which contents are missing. */}
+        {install.progress && (install.busyId || install.failure?.partial) && (
+          <div className="my-4">
+            <InstallProgressSteps progress={install.progress} />
+          </div>
         )}
 
         {failedOutright && !installWanted && (

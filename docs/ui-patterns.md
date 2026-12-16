@@ -690,8 +690,8 @@ four with no way back.
 **`RunSteps`** (`components/ui/run-steps.tsx`): one line per step, done /
 running / to come, with the running step's `done / total` and what it is on.
 For jobs whose phases differ in kind (sizing, counting, crossing), where a bar
-alone says how far but not what is happening. First user: the data catalog run
-(`CatalogConfigTab`).
+alone says how far but not what is happening. Users: the data catalog run
+(`CatalogConfigTab`), a workspace install (`InstallProgressSteps`).
 
 ```tsx
 <RunSteps steps={[{ id: 'concepts', label: t('...'), status: 'active', progress: { done: 3, total: 12 }, detail: 'patients 3/12' }]} />

@@ -35,6 +35,7 @@ import { stampAuthored } from '@/stores/app-store'
 import type { Storage } from '@/lib/storage'
 import type { GitRemoteConfig, LocalizedString } from '@/types'
 import type { CatalogEntry } from './types'
+import type { OnInstallEvent } from './install-progress'
 import { getActiveWorkspaceId } from '@/stores/workspace-store'
 
 // A published entity is small (metadata + scripts). This is a guard against a
@@ -279,6 +280,7 @@ export type PrepareResult =
 export async function prepareCatalogInstall(
   entry: CatalogEntry,
   workspaceId?: string,
+  onEvent?: OnInstallEvent,
 ): Promise<PrepareResult> {
   if (!isServerMode()) return { ok: false, failure: 'server-mode-required' }
   // Declared by the catalog: refuse before cloning anything. The cloned tree is
@@ -288,6 +290,7 @@ export async function prepareCatalogInstall(
   }
 
   const branch = entry.git.branch || 'main'
+  onEvent?.({ kind: 'entry', phase: 'download' })
   try {
     const JSZipMod = (await import('jszip')).default
     const cloned = await gitCloneToZip(entry.git.url, branch, undefined, getActiveWorkspaceId())
@@ -520,6 +523,7 @@ async function installWorkspaceEntry(
   git: GitRemoteConfig,
   oid: string | null,
   duplicate: boolean,
+  onEvent?: OnInstallEvent,
 ): Promise<InstallResult> {
   const { entry, blob } = prepared
   const file = new File([blob], `${entry.id}.zip`, { type: 'application/zip' })
@@ -535,6 +539,7 @@ async function installWorkspaceEntry(
   // The remote comes from the catalog entry, not the tree: export strips
   // gitRemoteConfig, so a published workspace never carries one.
   parsed.workspace.gitRemoteConfig = git
+  onEvent?.({ kind: 'children', children: collectGitLinkedEntities(parsed, language) })
 
   try {
     const { targetWsId, idMap, skippedOrgName, aliasRenames, unsyncedDictionaries } = await importWorkspaceTree(parsed, {
@@ -542,12 +547,13 @@ async function installWorkspaceEntry(
       duplicate: duplicate && (await workspaceLineageExists(parsed.workspace.lineageId)),
       language,
     })
+    onEvent?.({ kind: 'entry-done' })
     // The children are metadata-only pointers until their own repos are cloned;
     // without this a "demo workspace" entry installs as a shell of empty entities.
     // Best-effort, exactly like the page's loop: a child whose repo needs a token
     // (the catalog passes none) leaves its content behind rather than failing the
     // install.
-    const failed = [...unsyncedDictionaries, ...await cloneWorkspaceChildren(parsed, targetWsId, idMap)]
+    const failed = [...unsyncedDictionaries, ...await cloneWorkspaceChildren(parsed, targetWsId, idMap, { language, onEvent })]
     if (oid) {
       try {
         await gitSetSyncState('workspaces', targetWsId, git.branch || 'main', oid)
@@ -578,6 +584,7 @@ export async function cloneWorkspaceChildren(
   parsed: ParsedWorkspaceZip,
   targetWsId: string,
   idMap: Map<string, string>,
+  { language, onEvent }: { language?: string; onEvent?: OnInstallEvent } = {},
 ): Promise<{ name: string; reason: string }[]> {
   const failed: { name: string; reason: string }[] = []
   const JSZipMod = (await import('jszip')).default
@@ -593,11 +600,16 @@ export async function cloneWorkspaceChildren(
     'schema-preset': () => storage.schemaPresets.getAll() as Promise<ImportTarget[]>,
     'database': () => storage.dataSources.getAll(),
   }
-  for (const child of collectGitLinkedEntities(parsed)) {
+  for (const [index, child] of collectGitLinkedEntities(parsed, language).entries()) {
+    const fail = (reason: string) => {
+      failed.push({ name: child.name, reason })
+      onEvent?.({ kind: 'child', index, status: 'error' })
+    }
     if (!isCloneableChildUrl(child.url)) {
-      failed.push({ name: child.name, reason: i18n.t('catalog.install_child_bad_url') })
+      fail(i18n.t('catalog.install_child_bad_url'))
       continue
     }
+    onEvent?.({ kind: 'child', index, status: 'download' })
     // The row the import actually wrote, answered the way the import decided it:
     // by lineage, falling back to the id map for a child whose manifest has none.
     let id = idMap.get(`${child.type}:${child.id}`) ?? child.id
@@ -609,9 +621,10 @@ export async function cloneWorkspaceChildren(
     try {
       const cloned = await gitCloneToZip(child.url, child.branch, undefined, getActiveWorkspaceId())
       if (cloned.blob.size > MAX_CLONE_BYTES) {
-        failed.push({ name: child.name, reason: i18n.t('catalog.install_child_too_large') })
+        fail(i18n.t('catalog.install_child_too_large'))
         continue
       }
+      onEvent?.({ kind: 'child', index, status: 'write' })
       const zip = await JSZipMod.loadAsync(cloned.blob)
       const applied = await applyClonedEntity(zip, child.type, id, storage, targetWsId, {
         url: child.url,
@@ -624,13 +637,12 @@ export async function cloneWorkspaceChildren(
       // common case, and nothing on screen said so.
       if (!applied.ok) {
         const detail = describeUnreadableTree(zip, child.type)
-        failed.push({
-          name: child.name,
-          reason: applied.context ? i18n.t('catalog.install_child_missing', { file: applied.context, detail }) : detail,
-        })
+        fail(applied.context ? i18n.t('catalog.install_child_missing', { file: applied.context, detail }) : detail)
+        continue
       }
+      onEvent?.({ kind: 'child', index, status: 'done' })
     } catch (err) {
-      failed.push({ name: child.name, reason: err instanceof Error ? err.message : String(err) })
+      fail(err instanceof Error ? err.message : String(err))
     }
   }
   return failed
@@ -671,6 +683,7 @@ export async function commitCatalogInstall(
   workspaceId: string,
   language: string,
   duplicate: boolean,
+  onEvent?: OnInstallEvent,
 ): Promise<InstallResult> {
   const { entry, zip, oid } = prepared
   const branch = entry.git.branch || 'main'
@@ -679,12 +692,13 @@ export async function commitCatalogInstall(
   const id = reuseId ? prepared.repoId : freshId(entry.type)
   const storage = getStorage()
   const git: GitRemoteConfig = { url, branch }
+  onEvent?.({ kind: 'entry', phase: 'write' })
 
   // A workspace runs the workspace import instead of the per-entity path: it is a
   // container, so its children (and their own git links) have to come in the way a
   // ZIP or git import brings them, not through applyClonedEntity.
   if (entry.type === 'workspace') {
-    return installWorkspaceEntry(prepared, language, git, oid, duplicate)
+    return installWorkspaceEntry(prepared, language, git, oid, duplicate, onEvent)
   }
 
   // Overwrite: drop the existing row first so the shell insert below doesn't collide.
