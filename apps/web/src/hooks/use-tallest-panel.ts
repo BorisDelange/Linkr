@@ -73,5 +73,6 @@ export function useTallestPanel(floor = 0) {
   return {
     containerProps: { style: { minHeight: tallest || undefined } },
     measuredPanelProps,
+    tallest,
   }
 }

@@ -367,6 +367,11 @@ moves the triggers out from under the pointer. Two traps, both already paid for:
 - Measure with `offsetHeight`, never `getBoundingClientRect()`. A dialog opens
   under `zoom-in-95`, and a rect read mid-animation comes back 5% short.
 
+A dialog whose panels can outgrow the screen passes `scrollable` inside a bounded flex
+column (`AddDatabaseDialog`): the panel scrolls under fixed tabs, and only when the one
+shown is too tall. Don't wrap the tabs in a scroller of your own: a short panel would
+scroll through the room reserved for the tallest.
+
 Edit dialogs also pass `dirtyTracked` + a `useSaveForm` baseline, which greys Save
 and turns Cancel into Close while nothing has changed.
 

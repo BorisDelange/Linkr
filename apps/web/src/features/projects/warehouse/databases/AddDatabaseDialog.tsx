@@ -33,7 +33,6 @@ import {
   Loader2,
   AlertTriangle,
   ChevronRight,
-  Info,
 } from 'lucide-react'
 import {
   Dialog,
@@ -535,7 +534,11 @@ export function AddDatabaseDialog({
           // a database imported without data stuck in 'configuring' with no way
           // out — editing it wrote metadata and never touched the status.
           if (isServerMode()) {
-            await retestDataSource(editingSource.id)
+            const tested = retestDataSource(editingSource.id)
+            // An external server can take long to answer: the database's card shows
+            // the check, the dialog does not wait for it.
+            if (isExternal) tested.catch(() => {})
+            else await tested
           }
         }
 
@@ -759,8 +762,8 @@ export function AddDatabaseDialog({
         className="flex max-h-[90vh] flex-col sm:max-w-lg"
         showCloseButton={!uploading}
         onEscapeKeyDown={(e) => { if (uploading) e.preventDefault() }}
-        onPointerDownOutside={(e) => { if (uploading) e.preventDefault() }}
-        onInteractOutside={(e) => { if (uploading) e.preventDefault() }}
+        // A click beside the dialog would lose every field typed in it.
+        onInteractOutside={(e) => e.preventDefault()}
       >
         <DialogHeader className="shrink-0">
           <DialogTitle>
@@ -814,8 +817,9 @@ export function AddDatabaseDialog({
           // min-w-0: a direct grid item of DialogContent, which defaults to
           // min-width:auto — without it a long server path refuses to shrink and
           // widens the whole dialog instead of truncating inside it.
-          <div className="-mx-6 mt-2 min-h-0 min-w-0 flex-1 overflow-y-auto px-6">
+          <div className="mt-2 flex min-h-0 min-w-0 flex-1 flex-col">
             <EntityDialogTabs
+              scrollable
               value={dbTab}
               onValueChange={(v) => setDbTab(v as DbTab)}
               generalIncomplete={allMissing.length > 0}
@@ -840,24 +844,10 @@ export function AddDatabaseDialog({
                     )}
                   </div>
                   <div className="space-y-2">
-                    <div className="flex items-center gap-1.5">
-                      <Label className="flex items-center gap-1.5">
-                        {t('databases.field_identifier')}
-                        <FieldInfo text={t('databases.field_alias_hint')} />
-                      </Label>
-                      <TooltipProvider>
-                        <Tooltip delayDuration={200}>
-                          <TooltipTrigger asChild>
-                            <span className="text-muted-foreground">
-                              <Info size={12} />
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent side="right" className="max-w-xs text-xs">
-                            {t('databases.identifier_info')}
-                          </TooltipContent>
-                        </Tooltip>
-                      </TooltipProvider>
-                    </div>
+                    <Label className="flex items-center gap-1.5">
+                      {t('databases.field_identifier')}
+                      <FieldInfo text={t('databases.field_alias_hint')} />
+                    </Label>
                     {/* Fixed after creation: the alias is the DuckDB schema name
                         (`ds_<alias>`), so changing it would orphan every script and
                         saved query that addresses this database. */}
@@ -946,10 +936,8 @@ export function AddDatabaseDialog({
                   {schemaPresetId === '__none__' && !isCreatedFromSchema && (
                     <NoticeBanner
                       tone="warning"
-                      title={t('databases.no_schema_warning_title')}
-                      description={presetsLoaded && customPresets.length === 0
-                        ? `${t('databases.no_schema_warning')} ${t('databases.no_schemas_installed')}`
-                        : t('databases.no_schema_warning')}
+                      title={t('databases.no_schema_warning')}
+                      description={presetsLoaded && customPresets.length === 0 ? t('databases.no_schemas_installed') : undefined}
                     />
                   )}
                 </div>

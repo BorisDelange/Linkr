@@ -40,6 +40,11 @@ interface EntityDialogTabsProps {
    *  when omitted. */
   value?: string
   onValueChange?: (value: string) => void
+  /** For a dialog whose panels can outgrow the screen: the panel scrolls under
+   *  fixed triggers, and only when the one shown is too tall — a short panel does
+   *  not scroll through the room reserved for the tallest. The parent is a flex
+   *  column with a bounded height. */
+  scrollable?: boolean
 }
 
 export function EntityDialogTabs({
@@ -50,13 +55,14 @@ export function EntityDialogTabs({
   generalIncomplete,
   value,
   onValueChange,
+  scrollable,
 }: EntityDialogTabsProps) {
   const { t } = useTranslation()
   const [uncontrolled, setUncontrolled] = useState('general')
   const tab = value ?? uncontrolled
   const setTab = onValueChange ?? setUncontrolled
 
-  const { containerProps, measuredPanelProps } = useTallestPanel()
+  const { containerProps, measuredPanelProps, tallest } = useTallestPanel()
 
   const tabs: EntityDialogTab[] = [
     { value: 'general', label: t('common.tab_general'), content: general, incomplete: generalIncomplete },
@@ -67,8 +73,27 @@ export function EntityDialogTabs({
       : []),
   ]
 
+  const measuringLayer = tabs.filter((tb) => tb.value !== tab).map((tb) => (
+    <div
+      key={tb.value}
+      aria-hidden
+      inert
+      {...measuredPanelProps(tb.value)}
+      // Absolute so it lays out at its natural height without adding any,
+      // invisible so neither it nor anything positioned inside it paints.
+      className="pointer-events-none invisible absolute inset-x-0 top-0 flex flex-col gap-4"
+    >
+      {tb.content}
+    </div>
+  ))
+  const shownPanel = (
+    <div {...measuredPanelProps(tab)} className="flex min-w-0 flex-col gap-4">
+      {tabs.find((tb) => tb.value === tab)?.content}
+    </div>
+  )
+
   return (
-    <Tabs value={tab} onValueChange={setTab}>
+    <Tabs value={tab} onValueChange={setTab} className={scrollable ? 'relative min-h-0 flex-1' : undefined}>
       <TabsList className="w-full">
         {tabs.map((tb) => (
           <TabsTrigger key={tb.value} value={tb.value} className="flex-1 gap-1.5">
@@ -89,26 +114,26 @@ export function EntityDialogTabs({
       {/* The padding is on the outer element: min-height includes padding under
           border-box, so putting it on the measured box would leave the tallest
           panel 12px short of the floor and grow the dialog anyway. */}
-      <div className="pt-3">
-        <div className="relative" {...containerProps}>
-          <div {...measuredPanelProps(tab)} className="flex min-w-0 flex-col gap-4">
-            {tabs.find((tb) => tb.value === tab)?.content}
+      {scrollable ? (
+        <>
+          <div
+            className="-mx-6 mt-1 min-h-0 overflow-y-auto px-6"
+            style={{ height: tallest || undefined }}
+          >
+            {shownPanel}
           </div>
-          {tabs.filter((tb) => tb.value !== tab).map((tb) => (
-            <div
-              key={tb.value}
-              aria-hidden
-              inert
-              {...measuredPanelProps(tb.value)}
-              // Absolute so it lays out at its natural height without adding any,
-              // invisible so neither it nor anything positioned inside it paints.
-              className="pointer-events-none invisible absolute inset-x-0 top-0 flex flex-col gap-4"
-            >
-              {tb.content}
-            </div>
-          ))}
+          {/* Clipped, and outside the scroller: an absolute panel inside it would
+              count as content to scroll to. */}
+          <div className="absolute inset-x-0 top-0 h-0 overflow-hidden">{measuringLayer}</div>
+        </>
+      ) : (
+        <div className="pt-3">
+          <div className="relative" {...containerProps}>
+            {shownPanel}
+            {measuringLayer}
+          </div>
         </div>
-      </div>
+      )}
     </Tabs>
   )
 }
