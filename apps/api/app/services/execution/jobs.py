@@ -14,9 +14,11 @@ reconciled to ``error`` at startup — the row survives, the process does not.
 import asyncio
 import contextlib
 from contextlib import asynccontextmanager
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import and_, delete, func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -201,11 +203,15 @@ def lane_slot(lane: str) -> asyncio.Semaphore:
     return _sem(lane)
 
 
-async def adopt(job_id: str, task: asyncio.Task, *, running: bool = True, written: bool = False) -> None:
+async def adopt(
+    job_id: str, task: asyncio.Task, *, running: bool = True, written: bool = False,
+    outcome: Callable[[Any], str] | None = None,
+) -> None:
     """Make an already started task a job: cancellable from the panel, its status
     following the task's end. For work that became long only once started (a
     deferred request, core/deferred). Not `running` yet (it waits in its lane):
-    queued, until `mark_running`."""
+    queued, until `mark_running`. `outcome`: the task's result in one line, as
+    the job's output."""
     # Written before the end can be: the two must not race. `written`: the job
     # was created in that state already.
     if not written:
@@ -220,6 +226,8 @@ async def adopt(job_id: str, task: asyncio.Task, *, running: bool = True, writte
             fields = {"status": "error", "log_tail": scrub_row_values(str(t.exception()))[-4000:]}
         else:
             fields = {"status": "done", "progress": 100}
+            if outcome is not None:
+                fields["log_tail"] = redact_secrets(outcome(t.result()))[-4000:]
         # Held until written: the loop keeps only a weak reference to a task.
         write = asyncio.get_running_loop().create_task(_set(job_id, **fields))
         _status_writes.add(write)
@@ -236,9 +244,10 @@ async def tracked(
     user_id: int, label: str, *, project_uid: str | None = None, workspace_id: str | None = None,
     input: str | None = None, kind: str = QUERY_KIND,
 ):
-    """A job around a request's own work on a database (an introspection, a
-    connection test), from its start to its end: short, so not stoppable, but
-    seen. Nothing without an owner to show it under."""
+    """A job around a request's own work on a database (a derivation plan, a DDL
+    script), from its start to its end: short, so not stoppable, but seen. Nothing
+    without an owner to show it under. Work that waits for an external server goes
+    through `deferred.respond` instead, which can be stopped."""
     if project_uid is None and workspace_id is None:
         yield None
         return
@@ -254,74 +263,6 @@ async def tracked(
         await _keep_owner_error(job.id, e)
         raise
     await _set(job.id, status="done", progress=100)
-
-
-# A read past this many seconds becomes a job of the panel (`tracked_if_slow`).
-SLOW_SECONDS = 2.0
-
-
-class LateJob:
-    """A `tracked_if_slow` request's job, once it has one, and what it says."""
-
-    def __init__(self) -> None:
-        self.job_id: str | None = None
-        self.summary: str | None = None
-
-    def note(self, text: str) -> None:
-        self.summary = text
-
-
-@asynccontextmanager
-async def tracked_if_slow(
-    user_id: int, label: str, *, project_uid: str | None = None, workspace_id: str | None = None,
-    after: float | None = None,
-):
-    """As `tracked`, for a read that is nearly always instant (a database's
-    tables, asked by every view that opens it): a job only once it has run
-    `after` seconds — the panel shows one that hangs, not each of the dozens
-    that answered at once."""
-    late = LateJob()
-    if project_uid is None and workspace_id is None:
-        yield late
-        return
-    past = asyncio.Event()
-
-    async def record() -> None:
-        await asyncio.sleep(SLOW_SECONDS if after is None else after)
-        past.set()
-        async with async_session() as db:
-            job = await create(db, project_uid, user_id, QUERY_KIND, label, workspace_id=workspace_id, running=True)
-        late.job_id = job.id
-
-    timer = asyncio.create_task(record())
-
-    async def settle() -> str | None:
-        # Past its sleep, the job is being written: waited for, not cut off.
-        if past.is_set():
-            await asyncio.gather(timer, return_exceptions=True)
-        else:
-            timer.cancel()
-            await asyncio.gather(timer, return_exceptions=True)
-        return late.job_id
-
-    try:
-        yield late
-    except asyncio.CancelledError:
-        if job_id := await settle():
-            await _set(job_id, status="cancelled")
-        raise
-    except Exception as e:
-        if job_id := await settle():
-            await _set(job_id, status="error", log_tail=scrub_row_values(str(e))[-4000:])
-            await _keep_owner_error(job_id, e)
-        raise
-    if job_id := await settle():
-        await _set(job_id, status="done", progress=100, **({"log_tail": late.summary} if late.summary else {}))
-
-
-async def note(job_id: str, text: str) -> None:
-    """A job's one-line outcome, as its output."""
-    await _set(job_id, log_tail=redact_secrets(text)[-4000:])
 
 
 async def record_query(job_id: str, *, rows: int, sent: str | None, computed_by: str | None, reason: str | None) -> None:

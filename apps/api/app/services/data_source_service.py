@@ -52,6 +52,7 @@ from app.services.data import (
     db_connect,
     flight,
     managed_db,
+    query_cancel,
 )
 from app.services.data import parquet_layout as parquet_layout_fs
 from app.services.data import pushdown as remote
@@ -1419,8 +1420,12 @@ _QUERY_THREADS = concurrent.futures.ThreadPoolExecutor(
 
 async def in_query_thread(fn: Callable, *args):
     """`asyncio.to_thread`, on the query threads."""
+    return await _in_thread_of(_QUERY_THREADS, fn, *args)
+
+
+async def _in_thread_of(threads: concurrent.futures.ThreadPoolExecutor, fn: Callable, *args):
     ctx = contextvars.copy_context()
-    return await asyncio.get_running_loop().run_in_executor(_QUERY_THREADS, functools.partial(ctx.run, fn, *args))
+    return await asyncio.get_running_loop().run_in_executor(threads, functools.partial(ctx.run, fn, *args))
 
 
 async def query(
@@ -1626,7 +1631,7 @@ async def introspect(db: AsyncSession, source: DataSource, login: Login | None) 
 
 async def test_connection_stored(
     source: DataSource, login: Login | None,
-) -> tuple[bool, str | None, list[dict]]:
+) -> tuple[bool, str | None]:
     """Re-test a stored source with the caller's own login (no client secret)."""
     # A managed file has no credentials to re-send: the test is whether the file
     # is there and can be opened. Without this it fell through to the external
@@ -1637,14 +1642,12 @@ async def test_connection_stored(
         _require_no_etl_run(source)
         path = managed_path(source)
         if not path.exists():
-            return False, f"database file not found: {path}", []
+            return False, f"database file not found: {path}"
         try:
-            tables = await asyncio.to_thread(
-                db_connect.introspect_file, "duckdb", str(path)
-            )
-            return True, None, tables
+            await asyncio.to_thread(db_connect.introspect_file, "duckdb", str(path))
+            return True, None
         except Exception as e:  # noqa: BLE001 — the driver's message is the diagnosis
-            return False, str(e), []
+            return False, str(e)
 
     if login is None:
         raise database_credential_service.CredentialRequired(source)
@@ -1653,20 +1656,43 @@ async def test_connection_stored(
     return await test_connection(config)
 
 
-async def probe_connection(config: dict) -> list[dict]:
-    """Open a live connection using the (unpersisted) password in `config` and
-    introspect the schema. Raises: a ValueError for Linkr's own refusals, any
+# How long a connection may take to open, log in and answer a first query: past it
+# the test fails, whatever the driver still waits for.
+CONNECTION_TEST_S = 20.0
+# How long a test past it is waited for once interrupted.
+_TEST_LET_GO_S = 1.0
+# Threads of their own: one whose driver never returns is let go of, and must not
+# be one the rest of the API needs.
+_TEST_THREADS = concurrent.futures.ThreadPoolExecutor(max_workers=16, thread_name_prefix="linkr-connect")
+
+
+async def probe_connection(config: dict) -> None:
+    """Open a live connection using the (unpersisted) password in `config`, within
+    `CONNECTION_TEST_S`. Raises: a ValueError for Linkr's own refusals, any
     other exception for the database's."""
     engine = config.get("engine")
     if engine not in _EXTERNAL_ENGINES:
         raise ValueError(f"unsupported engine for server-side test: {engine}")
-    return await asyncio.to_thread(db_connect.introspect_external, config, config.get("password"))
 
+    async def check() -> None:
+        await _in_thread_of(_TEST_THREADS, db_connect.check_external, config, config.get("password"))
 
-async def test_connection(config: dict) -> tuple[bool, str | None, list[dict]]:
-    """`probe_connection` as (ok, error, tables): the error's whole text, for the
-    routes to pass through `_connection_error`."""
     try:
-        return True, None, await probe_connection(config)
+        await asyncio.wait_for(
+            query_cancel.within_limit(check, "connection-test", give_up_after=_TEST_LET_GO_S), CONNECTION_TEST_S,
+        )
+    except TimeoutError:
+        raise db_connect.ConnectionFailed(
+            f"{config.get('host')}:{db_connect.port_of(config)} did not complete the connection "
+            f"within {CONNECTION_TEST_S:.0f} s"
+        ) from None
+
+
+async def test_connection(config: dict) -> tuple[bool, str | None]:
+    """`probe_connection` as (ok, error): the error's whole text, for the routes to
+    pass through `_connection_error`."""
+    try:
+        await probe_connection(config)
+        return True, None
     except Exception as e:  # noqa: BLE001 — surface driver/connection errors to the UI
-        return False, db_connect.error_text(e), []
+        return False, db_connect.error_text(e)

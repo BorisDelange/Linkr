@@ -184,6 +184,8 @@ class AsJob:
     # The action it is one of, folded into one row of the panel (jobs.create).
     group_key: str | None = None
     group_label: str | None = None
+    # The work's result in one line, as the output of the job it became.
+    outcome: Callable[[Any], str] | None = None
 
 
 # The job the running work shows as, when it has one from the start: the work
@@ -251,7 +253,7 @@ async def respond(user_id: str, work: Callable[[], Awaitable[Any]], as_job: AsJo
     if job_id is not None:
         async with started.lock:
             started.job_id = job_id
-            await jobs.adopt(job_id, task, running=started.now, written=started.now)
+            await jobs.adopt(job_id, task, running=started.now, written=started.now, outcome=as_job.outcome)
     try:
         return await asyncio.wait_for(asyncio.shield(task), WAIT_SECONDS)
     except asyncio.CancelledError:
@@ -309,7 +311,7 @@ async def _as_job(user_id: str, task: asyncio.Task, as_job: AsJob, started: _Sta
         )
     async with started.lock:
         started.job_id = job.id
-        await jobs.adopt(job.id, task, running=started.now)
+        await jobs.adopt(job.id, task, running=started.now, outcome=as_job.outcome)
     return job.id
 
 

@@ -350,6 +350,9 @@ function adoptSeedMount(id: string): boolean {
   return true
 }
 
+/** The check a new external database is still waiting for, by data source id. */
+const firstChecks = new Map<string, symbol>()
+
 /** Track data sources currently being processed (mounting, testing, reconnecting). */
 const busySources = new Set<string>()
 
@@ -606,28 +609,42 @@ export const useDataSourceStore = create<DataSourceState>((set, get) => ({
     // server-side. sourceType is only 'database' | 'fhir'; 'fhir' has no WASM
     // mount path, so gating on 'database' covers every mountable case.
     if (isServerMode() && source.sourceType === 'database') {
-      let updated: Partial<DataSource>
-      try {
-        if (isExternalEngine(connectionConfig.engine)) {
-          const result = await testConnectionOnServer(connectionConfig, newSource.workspaceId)
-          if (!result.ok) throw new Error(result.error ?? 'Connection failed')
+      const external = isExternalEngine(connectionConfig.engine)
+      const check = Symbol(id)
+      firstChecks.set(id, check)
+      const testAndRecord = async () => {
+        let updated: Partial<DataSource>
+        try {
+          if (external) {
+            const result = await testConnectionOnServer(connectionConfig, newSource.workspaceId)
+            if (!result.ok) throw new Error(result.error ?? 'Connection failed')
+            updated = { status: 'connected', errorMessage: undefined }
+          } else {
+            // Only the (free) table count from the schema — no COUNT(*) on connect,
+            // so huge databases aren't scanned. Row counts wait for "Load statistics".
+            const stats = await engine.computeStats(id, source.schemaMapping, false)
+            updated = { status: 'connected', errorMessage: undefined, stats }
+          }
+        } catch (err) {
+          updated = {
+            status: 'error',
+            errorMessage: err instanceof Error ? err.message : String(err),
+          }
         }
-        // Only the (free) table count from the schema — no COUNT(*) on connect,
-        // so huge databases aren't scanned. Row counts wait for "Load statistics".
-        const stats = await engine.computeStats(id, source.schemaMapping, false)
-        updated = { status: 'connected', errorMessage: undefined, stats }
-      } catch (err) {
-        updated = {
-          status: 'error',
-          errorMessage: err instanceof Error ? err.message : String(err),
-        }
+        // A re-test of an edited connection answered first: it knows better.
+        if (firstChecks.get(id) !== check) return
+        firstChecks.delete(id)
+        await getStorage().dataSources.update(id, updated)
+        set((s) => ({
+          dataSources: s.dataSources.map((ds) =>
+            ds.id === id ? { ...ds, ...updated } : ds,
+          ),
+        }))
       }
-      await getStorage().dataSources.update(id, updated)
-      set((s) => ({
-        dataSources: s.dataSources.map((ds) =>
-          ds.id === id ? { ...ds, ...updated } : ds,
-        ),
-      }))
+      // An external server can take long to answer: the database exists meanwhile,
+      // 'configuring' on its card, and nobody waits for it.
+      if (external) testAndRecord().catch((err) => console.error('Failed to record a connection check:', err))
+      else await testAndRecord()
       return id
     }
 
@@ -810,18 +827,11 @@ export const useDataSourceStore = create<DataSourceState>((set, get) => ({
       if (opts?.background) return
       throw e
     }
-    let updated: Partial<DataSource>
-    if (result.ok) {
-      // No COUNT(*) on re-test either — just the free table count from the schema.
-      const stats = await engine
-        .computeStats(id, ds.schemaMapping, false)
-        .catch(() => ({ tableCount: result.tables.length }))
-      // Merged: a re-test counts no rows, and must not erase the counts the last
-      // "Load statistics" recorded.
-      updated = { status: 'connected', errorMessage: undefined, stats: { ...ds.stats, ...stats } }
-    } else {
-      updated = { status: 'error', errorMessage: result.error ?? 'Connection failed' }
-    }
+    // The connection alone: the tables are read by the pages that show them.
+    const updated: Partial<DataSource> = result.ok
+      ? { status: 'connected', errorMessage: undefined }
+      : { status: 'error', errorMessage: result.error ?? 'Connection failed' }
+    firstChecks.delete(id)
     await getStorage().dataSources.update(id, updated)
     set((s) => ({
       dataSources: s.dataSources.map((d) => (d.id === id ? { ...d, ...updated } : d)),

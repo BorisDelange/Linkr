@@ -196,10 +196,13 @@ def flight_problem(config: dict, password: str | None) -> tuple[str, str | None]
     """Why Flight cannot carry this source's large results, or None (see flight)."""
     if flight.port(config) is None:
         return None
+    db_connect.require_answering_server(config)
     con = db_connect._connect(db_connect._engine_spec(config)["extension"])
     try:
-        db_connect._attach(con, config, password)
-        return flight.problem(config, password, _flight_probe(con, config))
+        with query_cancel.tracking(con):
+            db_connect._attach(con, config, password)
+            probe = _flight_probe(con, config)
+        return flight.problem(config, password, probe)
     finally:
         con.close()
 

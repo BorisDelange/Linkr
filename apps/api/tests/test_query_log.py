@@ -6,6 +6,7 @@ import asyncio
 
 import duckdb
 
+from app.core import deferred
 from app.services.data import managed_db
 from app.services.execution import jobs
 
@@ -100,10 +101,15 @@ async def test_writing_the_tables_is_a_job_and_reading_them_one_only_when_slow(c
     assert labels["Demo · Create its tables (DDL)"]["status"] == "done"
     assert "Demo · List its tables and columns" not in labels
 
-    monkeypatch.setattr(jobs, "SLOW_SECONDS", 0)
-    await client.get(f"{API}/data-sources/{ds}/schema", headers=headers)
-    labels = {j["label"]: j for j in await _queries(client, headers, ws)}
-    assert labels["Demo · List its tables and columns"]["summary"] == "1 tables"
+    monkeypatch.setattr(deferred, "WAIT_SECONDS", 0)
+    assert (await client.get(f"{API}/data-sources/{ds}/schema", headers=headers)).status_code == 202
+    for _ in range(200):
+        listed = (await client.get(f"{API}/workspaces/{ws}/jobs", headers=headers)).json()
+        job = next(j for j in listed if j["label"] == "Demo · List its tables and columns")
+        if job["status"] == "done":
+            break
+        await asyncio.sleep(0.02)
+    assert job["summary"] == "1 tables"
 
 
 async def test_a_query_stopped_from_the_panel_answers_409(client):

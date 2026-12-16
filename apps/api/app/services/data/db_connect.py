@@ -7,15 +7,17 @@ dependency (DuckDB is already required). The password is passed in per call and
 never stored: it lives only for the duration of the connection.
 """
 
+import contextlib
 import contextvars
 import datetime
 import logging
 import os
 import re
+import socket
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
 
@@ -1912,6 +1914,50 @@ def introspect_parquet_folder(
     return result
 
 
+# How long a server may take to accept a connection and, for the MySQL protocol, to
+# send the greeting that opens it. The drivers wait without a limit of their own.
+CONNECT_TIMEOUT_S = 10.0
+
+
+def _is_mysql_greeting(start: bytes) -> bool:
+    """Whether a server's first bytes open a MySQL handshake: packet number 0, then
+    a protocol version, or 0xff for an error (too many connections, host blocked)."""
+    return len(start) < 5 or (start[3] == 0 and start[4] in (9, 10, 0xFF))
+
+
+def require_answering_server(config: dict) -> None:
+    """Raise ConnectionFailed when the database's server leaves a connection without
+    an answer: an address a firewall drops, or a port of another protocol, whose
+    bytes or silence the MySQL driver waits on for good. An outright refusal is left
+    to the driver, which words it. The host allowlist applies here."""
+    host, port = config.get("host"), port_of(config)
+    check_db_host(host)
+    # libpq also takes a socket directory, and several hosts.
+    if not host or not port or host.startswith("/") or "," in host:
+        return
+    waited = f"{CONNECT_TIMEOUT_S:.0f} s"
+    try:
+        with socket.create_connection((host, port), CONNECT_TIMEOUT_S) as sock:
+            if config.get("engine") not in _MYSQL_PROTOCOL:
+                return
+            try:
+                start = sock.recv(5, socket.MSG_WAITALL)
+            except TimeoutError:
+                raise ConnectionFailed(
+                    f"{host}:{port} accepted the connection but sent nothing within {waited}: "
+                    "check that this is the SQL port (MySQL protocol), not an HTTP, Flight or TLS-only one"
+                ) from None
+        if not _is_mysql_greeting(start):
+            raise ConnectionFailed(
+                f"{host}:{port} does not speak the MySQL protocol: check that this is the SQL port, "
+                "not an HTTP or Arrow Flight one"
+            )
+    except TimeoutError:
+        raise ConnectionFailed(f"{host}:{port} did not answer within {waited}: check the address, the port and the firewall") from None
+    except OSError:
+        return
+
+
 def introspect_external(config: dict, password: str | None) -> list[dict]:
     """ATTACH the source read-only and return its tables + columns.
 
@@ -1923,35 +1969,53 @@ def introspect_external(config: dict, password: str | None) -> list[dict]:
     other `schema.table`, as a Parquet folder's module directories are.
     Raises on connection/permission failure — the caller turns it into a result.
     """
-    spec = _engine_spec(config)
     default = (_scope(config) or "").lower()
-    # A connection test or a schema read checks the login again: its grants may
-    # have just been fixed.
+    with _fresh_connection(config, password) as con:
+        return _introspected(_external_columns(con, _engine_spec(config)), default)
+
+
+def check_external(config: dict, password: str | None) -> None:
+    """Raise unless the source connects, `password` logs in and it answers a query.
+    Its tables are not read: on a large catalog that takes long and proves no more."""
+    with _fresh_connection(config, password) as con:
+        if query_fn := _engine_spec(config)["query_fn"]:
+            con.execute(f"SELECT * FROM {query_fn}('{_ATTACH_ALIAS}', 'SELECT 1 AS ok')").fetchall()
+
+
+@contextlib.contextmanager
+def _fresh_connection(config: dict, password: str | None) -> Iterator[duckdb.DuckDBPyConnection]:
+    """The source attached on a connection of its own, closed at the end; the login
+    is checked again, as its grants may have just been fixed."""
     read_only_logins.forget(config)
-    con = _connect(spec["extension"])
+    require_answering_server(config)
+    con = _connect(_engine_spec(config)["extension"])
     try:
-        _attach(con, config, password)
-        if spec["query_fn"] is None:
-            # The types as Linkr reads them (Oracle's cast back from text).
-            rows = con.execute(
-                "SELECT table_schema, table_name, column_name, data_type, is_nullable, ordinal_position "
-                "FROM information_schema.columns WHERE table_catalog = ? "
-                "ORDER BY table_schema, table_name, ordinal_position",
-                [_ATTACH_ALIAS],
-            ).fetchall()
-            return _introspected(rows, default)
-        inner = (
-            "SELECT table_schema, table_name, column_name, data_type, is_nullable, ordinal_position "
-            "FROM information_schema.columns "
-            f"WHERE table_schema NOT IN ({_SYSTEM_SCHEMAS_NESTED}) "
-            "ORDER BY table_schema, table_name, ordinal_position"
-        )
-        rows = con.execute(
-            f"SELECT * FROM {spec['query_fn']}('{_ATTACH_ALIAS}', '{inner}')"
-        ).fetchall()
+        with query_cancel.tracking(con):
+            _attach(con, config, password)
+            query_cancel.raise_if_interrupted()
+            yield con
     finally:
         con.close()
-    return _introspected(rows, default)
+
+
+def _external_columns(con: duckdb.DuckDBPyConnection, spec: dict) -> list[tuple]:
+    if spec["query_fn"] is None:
+        # The types as Linkr reads them (Oracle's cast back from text).
+        return con.execute(
+            "SELECT table_schema, table_name, column_name, data_type, is_nullable, ordinal_position "
+            "FROM information_schema.columns WHERE table_catalog = ? "
+            "ORDER BY table_schema, table_name, ordinal_position",
+            [_ATTACH_ALIAS],
+        ).fetchall()
+    inner = (
+        "SELECT table_schema, table_name, column_name, data_type, is_nullable, ordinal_position "
+        "FROM information_schema.columns "
+        f"WHERE table_schema NOT IN ({_SYSTEM_SCHEMAS_NESTED}) "
+        "ORDER BY table_schema, table_name, ordinal_position"
+    )
+    return con.execute(
+        f"SELECT * FROM {spec['query_fn']}('{_ATTACH_ALIAS}', '{inner}')"
+    ).fetchall()
 
 
 def _introspected(rows: list[tuple], default: str) -> list[dict]:

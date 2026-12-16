@@ -168,6 +168,7 @@ describe('databases', () => {
       .toEqual({ status: 'connected', errorMessage: null, stats: { patientCount: 5, tableCount: 3 } })
     expect(retestUpdate(db(), { ok: true, tableCount: 0 }, true)).toMatchObject({ status: 'disconnected' })
     expect(retestUpdate(db(), { ok: true, tableCount: 0 }, false)).toMatchObject({ status: 'connected' })
+    expect(retestUpdate(db({ stats: { tableCount: 5 } }), { ok: true }, false)).toEqual({ status: 'connected', errorMessage: null })
     expect(retestUpdate(db(), { ok: false, error: 'boom' }, false)).toEqual({ status: 'error', errorMessage: 'boom' })
   })
 })

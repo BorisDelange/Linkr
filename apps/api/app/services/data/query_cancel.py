@@ -270,18 +270,20 @@ def on_cancel(hook: Callable[[], None]) -> Iterator[None]:
 
 async def within_limit[T](
     work: Callable[[], Awaitable[T]], owner: str, query_id: str | None = None, *, background: bool = False,
+    give_up_after: float | None = None,
 ) -> T:
     """Run `work`, which runs a query, as `owner`'s query `query_id`: its task
     being cancelled (the jobs panel) interrupts the query, and so does its running
     past `settings.query_timeout_seconds` (0: no limit), which raises `TimedOut`.
     Either way it returns once the query has let go of its connection.
     `background`: the query goes on as a job once its user stops waiting, bound by
-    `settings.background_query_timeout_seconds` instead."""
+    `settings.background_query_timeout_seconds` instead. `give_up_after`: see
+    `deferred.until_stopped`."""
     query_id = query_id or uuid.uuid4().hex
     limit = settings.background_query_timeout_seconds if background else settings.query_timeout_seconds
     token = current_query.set((query_id, owner))
     try:
-        guarded = until_stopped(work(), lambda: cancel(query_id, owner))
+        guarded = until_stopped(work(), lambda: cancel(query_id, owner), give_up_after)
         if limit <= 0:
             return await guarded
         try:

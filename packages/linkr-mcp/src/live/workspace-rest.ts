@@ -63,13 +63,16 @@ export const linkedProjects = (projects: Project[], databaseId: string) =>
 /** Re-test a database as the app's Retest button does, and store the outcome. */
 export async function retestAndStore(db: DataSource): Promise<{ db: DataSource; loginNeeded?: string }> {
   const file = isFileDatabase(db)
-  let outcome: { ok: true; tableCount: number } | { ok: false; error: string }
+  let outcome: { ok: true; tableCount?: number } | { ok: false; error: string }
   try {
     if (file) {
       outcome = { ok: true, tableCount: (await api.getSchema(db.id)).length }
     } else {
       const r = await rest.retest(db.id)
-      outcome = r.ok ? { ok: true, tableCount: r.tables.length } : { ok: false, error: r.error ?? 'Connection failed' }
+      outcome = r.ok
+        // Connected either way: a listing that fails leaves the count unknown.
+        ? { ok: true, tableCount: await api.getSchema(db.id).then((t) => t.length, () => undefined) }
+        : { ok: false, error: r.error ?? 'Connection failed' }
     }
   } catch (e) {
     if (e instanceof ApiError && e.status === 428) return { db, loginNeeded: e.message }

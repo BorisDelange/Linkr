@@ -351,12 +351,13 @@ export function databaseCreateBody(input: {
 /** The status + stats a re-test writes, from what the server answered — `retestDataSource`. */
 export function retestUpdate(
   db: DataSource,
-  outcome: { ok: true; tableCount: number } | { ok: false; error: string },
+  outcome: { ok: true; tableCount?: number } | { ok: false; error: string },
   isFileDatabase: boolean,
 ): Record<string, unknown> {
   if (!outcome.ok) return { status: 'error', errorMessage: outcome.error }
   if (isFileDatabase && outcome.tableCount === 0) return { status: 'disconnected', errorMessage: DB_ERROR_NO_DATA }
-  return { status: 'connected', errorMessage: null, stats: { ...db.stats, tableCount: outcome.tableCount } }
+  const counted = outcome.tableCount === undefined ? {} : { stats: { ...db.stats, tableCount: outcome.tableCount } }
+  return { status: 'connected', errorMessage: null, ...counted }
 }
 
 /** A file database has no connection to test: reading its schema back is the test. */

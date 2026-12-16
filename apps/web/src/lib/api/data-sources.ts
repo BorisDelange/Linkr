@@ -19,13 +19,12 @@ export interface IntrospectedTable {
 export interface TestConnectionResult {
   ok: boolean
   error?: string
-  tables: IntrospectedTable[]
 }
 
 /**
  * Test an external database connection server-side. The password stays in this
- * request only — the backend opens the connection, introspects the schema, and
- * never persists the credential. Used for Postgres (and other server-run engines).
+ * request only — the backend opens the connection, logs in within a time limit,
+ * and never persists the credential. Used for Postgres (and other server-run engines).
  */
 export function testConnectionOnServer(
   connectionConfig: Record<string, unknown>,
@@ -372,7 +371,7 @@ export async function uploadDataSourceFile(
 
 /**
  * Re-validate a stored external source using its saved (encrypted) credentials —
- * no password sent from the browser. Returns ok + introspected tables.
+ * no password sent from the browser. Its tables are `fetchDataSourceSchema`'s to list.
  */
 export function retestConnectionOnServer(
   dataSourceId: string,

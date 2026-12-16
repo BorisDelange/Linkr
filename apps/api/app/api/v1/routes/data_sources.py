@@ -3,6 +3,7 @@ import contextlib
 import logging
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 
 import duckdb
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -251,30 +252,40 @@ def _named(source: DataSource) -> str:
     return name.get("en") or next((v for v in name.values() if v), None) or source.alias or "Database"
 
 
+# A stopped check is let go of after this long: all it holds is its own connection,
+# which a server that answers nothing never gives back.
+_CHECK_LET_GO_S = 5.0
+
+
+async def _check[T](
+    user: User, label: str, workspace_id: str | None, work: Callable[[], Awaitable[T]], outcome: Callable[[T], str],
+) -> T:
+    """Run `work`, a read that waits for an external server. Usually instant, so it
+    is a job of the panel — where it can be stopped — only past
+    `deferred.WAIT_SECONDS`; `outcome` words its result there. It must not use the
+    request's database session (core/deferred)."""
+    async def run() -> T:
+        return await query_cancel.within_limit(work, str(user.id), give_up_after=_CHECK_LET_GO_S)
+
+    return await deferred.respond(user.id, run, deferred.AsJob(label, workspace_id=workspace_id, outcome=outcome))
+
+
 @router.post("/test-connection", response_model=TestConnectionResult)
 async def test_connection(
     body: TestConnectionRequest,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Open a live connection to an external database, introspect it, and return
-    its tables. The password in the request is used for the test only and is
-    never persisted.
+    """Open a live connection to an external database and log in, within
+    `data_source_service.CONNECTION_TEST_S`. The password in the request is used
+    for the test only and is never persisted.
 
     The driver's error is for instance admins only (see _connection_error)."""
     await check_workspace_permission(db, body.workspace_id, user, "databases:write")
-    async with jobs.tracked(user.id, "New database · Test the connection", workspace_id=body.workspace_id) as job_id:
-        ok, error, tables = await data_source_service.test_connection(body.connection_config)
-        if not ok:
-            error = _connection_error(user, "connection_test", error, workspace_id=body.workspace_id)
-        await _outcome(job_id, ok, error, tables)
-    return TestConnectionResult(ok=ok, error=error, tables=tables)
-
-
-async def _outcome(job_id: str | None, ok: bool, error: str | None, tables: list | None) -> None:
-    """What a connection test answered, on its job."""
-    if job_id is not None:
-        await jobs.note(job_id, f"{len(tables or [])} tables" if ok else f"Failed: {error}")
+    ok, error = await data_source_service.test_connection(body.connection_config)
+    if not ok:
+        error = _connection_error(user, "connection_test", error, workspace_id=body.workspace_id)
+    return TestConnectionResult(ok=ok, error=error)
 
 
 # --- Files (declared before /{source_id} would shadow, but paths don't overlap) ---
@@ -929,8 +940,7 @@ async def retest_data_source(
     db: AsyncSession = Depends(get_db),
 ):
     """Re-validate a stored source using its saved (encrypted) credentials — no
-    password from the client. Returns ok + introspected tables so the UI can
-    refresh status and stats.
+    password from the client. Its tables are `GET /{source_id}/schema`'s to list.
 
     Read permission: this opens the database and reports whether it answered,
     writing nothing. Gating it on `databases:write` left a reader looking at a
@@ -938,12 +948,10 @@ async def retest_data_source(
     """
     source = await load_source(db, source_id, user, "databases:read")
     login = await user_login(db, source, user)
-    async with jobs.tracked(user.id, f"{_named(source)} · Test the connection", workspace_id=source.workspace_id) as job_id:
-        ok, error, tables = await data_source_service.test_connection_stored(source, login)
-        if not ok and _reaches_the_network(source):
-            error = _connection_error(user, "retest", error, source)
-        await _outcome(job_id, ok, error, tables)
-    return TestConnectionResult(ok=ok, error=error, tables=tables)
+    ok, error = await data_source_service.test_connection_stored(source, login)
+    if not ok and _reaches_the_network(source):
+        error = _connection_error(user, "retest", error, source)
+    return TestConnectionResult(ok=ok, error=error)
 
 
 def _reaches_the_network(source) -> bool:
@@ -986,8 +994,8 @@ async def get_flight_status(
     the database page warns that they go over the slower MySQL protocol."""
     source = await load_source(db, source_id, user, "databases:read")
     login = await user_login(db, source, user)
-    # Tracked outside the conversion: the job keeps the text the caller may read.
-    async with jobs.tracked(user.id, f"{_named(source)} · Check Arrow Flight", workspace_id=source.workspace_id):
+
+    async def work() -> dict:
         try:
             found = await data_source_service.flight_status(source, login)
             if found.get("detail"):
@@ -997,6 +1005,10 @@ async def get_flight_status(
             raise
         except Exception as e:  # noqa: BLE001 — the database itself is unreachable: the page says so elsewhere
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, _connection_error(user, "flight_check", e, source)) from e
+
+    return await _check(
+        user, f"{_named(source)} · Check Arrow Flight", source.workspace_id, work, lambda found: found["status"],
+    )
 
 
 @router.get("/{source_id}/schema", response_model=list[IntrospectedTable])
@@ -1009,10 +1021,15 @@ async def get_data_source_schema(
     mapping / table-discovery UI. Uses the stored (encrypted) credentials."""
     source = await load_source(db, source_id, user, "databases:read")
     login = await user_login(db, source, user)
-    async with jobs.tracked_if_slow(user.id, f"{_named(source)} · List its tables and columns", workspace_id=source.workspace_id) as late:
-        tables = await _introspect(db, source, login, user)
-        late.note(f"{len(tables)} tables")
-        return tables
+
+    async def work() -> list[dict]:
+        async with deferred.session() as session:
+            return await _introspect(session, source, login, user)
+
+    return await _check(
+        user, f"{_named(source)} · List its tables and columns", source.workspace_id, work,
+        lambda tables: f"{len(tables)} tables",
+    )
 
 
 async def _introspect(db: AsyncSession, source: DataSource, login, user: User):

@@ -244,7 +244,7 @@ async def test_only_an_instance_admin_reads_the_driver_error(client, db, monkeyp
     leak = "could not connect to server: Connection refused (10.0.0.5:5432)"
 
     async def failed_test(config):
-        return False, leak, []
+        return False, leak
 
     def failed_introspect(config, password):
         raise RuntimeError(leak)
@@ -262,7 +262,7 @@ async def test_only_an_instance_admin_reads_the_driver_error(client, db, monkeyp
     await database_credential_service.save(db, await db.get(DataSource, ds["id"]), bob_id, "u", "p", remember=True)
 
     r = await client.post(f"{API}/data-sources/{ds['id']}/retest", headers=headers)
-    assert r.json() == {"ok": False, "error": leak, "tables": []}
+    assert r.json() == {"ok": False, "error": leak}
     r = await client.get(f"{API}/data-sources/{ds['id']}/schema", headers=headers)
     assert r.status_code == 502 and r.json()["detail"] == leak
 
@@ -438,7 +438,7 @@ async def test_test_connection_unsupported_engine(client):
         "workspaceId": ws, "connectionConfig": {"engine": "duckdb"},
     })
     assert r.status_code == 200
-    assert r.json() == {"ok": False, "error": "unsupported engine for server-side test: duckdb", "tables": []}
+    assert r.json() == {"ok": False, "error": "unsupported engine for server-side test: duckdb"}
 
 
 async def test_test_connection_needs_databases_write(client, db, monkeypatch):
@@ -448,7 +448,7 @@ async def test_test_connection_needs_databases_write(client, db, monkeypatch):
 
     async def fake(config):
         reached.append(config)
-        return False, "could not connect to server: Connection refused (10.0.0.5:5432)", []
+        return False, "could not connect to server: Connection refused (10.0.0.5:5432)"
 
     monkeypatch.setattr(data_source_service, "test_connection", fake)
     admin = await _admin_headers(client)
@@ -569,9 +569,12 @@ async def test_create_from_ddl_cannot_read_server_files_without_code_execution(c
 async def test_live_postgres_introspection():
     import json
 
+    from app.services.data import db_connect
+
     config = json.loads(os.environ["LINKR_TEST_PG_DSN"])
-    ok, error, tables = await run_test_connection(config)
+    ok, error = await run_test_connection(config)
     assert ok, error
+    tables = await asyncio.to_thread(db_connect.introspect_external, config, config.get("password"))
     assert isinstance(tables, list)
     for t in tables:
         assert "name" in t and isinstance(t["columns"], list)
