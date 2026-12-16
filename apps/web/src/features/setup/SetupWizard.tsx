@@ -54,7 +54,7 @@ export function SetupWizard({ onComplete }: SetupWizardProps) {
   // In dev, prefill the account so first-run setup is one click. Empty in prod builds.
   const devUsername = import.meta.env.DEV ? 'admin' : ''
   const devPassword = import.meta.env.DEV ? 'linkr-dev-admin' : ''
-  const [setupToken, setSetupToken] = useState(import.meta.env.DEV ? 'dev-setup-token' : '')
+  const [setupToken, setSetupToken] = useState('')
   const [username, setUsername] = useState(devUsername)
   const [password, setPassword] = useState(devPassword)
   const [confirmPassword, setConfirmPassword] = useState(devPassword)
@@ -103,7 +103,10 @@ export function SetupWizard({ onComplete }: SetupWizardProps) {
         const data = await res.json().catch(() => ({}))
         const policy = passwordErrorFromApi(data)
         if (policy) setPolicyError(policy)
-        else if (data.detail?.code === 'setup_token_invalid') setCreateError(t('setup.token_invalid'))
+        else if (data.detail?.code === 'setup_token_invalid') {
+          setTokenRequired(true)
+          setCreateError(t('setup.token_invalid'))
+        }
         else setCreateError(typeof data.detail === 'string' ? data.detail : t('setup.error_generic'))
       }
     } catch {

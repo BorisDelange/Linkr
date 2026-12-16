@@ -36,8 +36,9 @@ services:
       - LINKR_SECRET_KEY=${LINKR_SECRET_KEY:?set LINKR_SECRET_KEY before up}
       - LINKR_CORS_ORIGINS=http://localhost:3000
       - LINKR_DEBUG=false
-      # Asked by the setup page to create the first administrator. Unset: generated
-      # at each boot and shown in this service's log (first_admin_setup_token).
+      # Optional. Set, the setup page asks for it before creating the first
+      # administrator; unset, whoever opens that page first creates it. Worth setting
+      # where others can reach the instance before you do.
       - LINKR_SETUP_TOKEN=${LINKR_SETUP_TOKEN:-}
       # Sign-in by the SPE gateway's header (off unless all three are set). The
       # gateway must overwrite both headers on every request; the secret (≥ 32

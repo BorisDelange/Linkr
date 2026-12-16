@@ -1,30 +1,24 @@
-"""What proves that whoever creates the first administrator can reach the server.
+"""The optional proof that whoever creates the first administrator was told to.
 
-Before any account exists, the setup page answers anyone who reaches it. The token
-only exists in the server's own log or configuration, so holding it means holding
-access to the machine. Until the lifespan has armed it (the API served by a host that
-never runs the lifespan), no token matches and no first administrator can be made.
+Before any account exists, the setup page answers anyone who reaches it. A deployment
+where others can reach it first sets LINKR_SETUP_TOKEN, which that page then asks for.
 """
 
 import secrets
 
 from app.config import settings
 
-_token: str | None = None
+
+def _configured() -> str:
+    return settings.setup_token.strip()
 
 
-def arm() -> bool:
-    """Set the token for this boot. True if it was generated, and has to be shown."""
-    global _token
-    _token = settings.setup_token or secrets.token_urlsafe(24)
-    return not settings.setup_token
-
-
-def current() -> str | None:
-    return _token
+def required() -> bool:
+    return bool(_configured())
 
 
 def matches(candidate: str | None) -> bool:
-    if _token is None:
-        return False
-    return secrets.compare_digest((candidate or "").encode("utf-8", "surrogatepass"), _token.encode())
+    """True when no token is configured: there is nothing to prove."""
+    if not required():
+        return True
+    return secrets.compare_digest((candidate or "").strip().encode("utf-8", "surrogatepass"), _configured().encode())

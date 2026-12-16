@@ -126,10 +126,13 @@ async def lifespan(app: FastAPI):
     # Run in a worker thread: Alembic's async env.py calls asyncio.run(), which
     # cannot run inside the already-running lifespan event loop.
     await asyncio.to_thread(run_migrations)
-    generated_setup_token = setup_token.arm()
     async with async_session() as db:
-        if generated_setup_token and not await db.scalar(select(func.count(User.id))):
-            logger.warning("first_admin_setup_token", token=setup_token.current())
+        if not setup_token.required() and not await db.scalar(select(func.count(User.id))):
+            logger.warning(
+                "no_administrator_yet",
+                advice="Whoever opens the setup page first creates the administrator: do it now, "
+                "or set LINKR_SETUP_TOKEN for that page to ask for it.",
+            )
         await seed_default_roles(db)
         # The schema-preset key moved from preset_id to id (revision
         # e6f7a8b9c0d1). The repo path embeds that key, so any tree still under

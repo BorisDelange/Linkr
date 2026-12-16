@@ -27,8 +27,8 @@ class Settings(BaseSettings):
 
     # Auth
     secret_key: str = "dev-secret-change-in-production"
-    # The first-admin token, for a deployment that sets it rather than reading it
-    # from the log. Empty: generated at each boot (core/setup_token).
+    # Asked by the setup page before it creates the first administrator. Empty: not
+    # asked, and whoever reaches that page first creates it (core/setup_token).
     setup_token: str = ""
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 24  # 24 hours

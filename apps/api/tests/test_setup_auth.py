@@ -17,7 +17,7 @@ API = "/api/v1"
 async def test_setup_status_and_initialize(client):
     r = await client.get(f"{API}/setup/status")
     assert r.status_code == 200
-    assert r.json() == {"needs_setup": True, "setup_token_required": True, "trusted_header_login": False, "export_min_count": 11, "password_min_length": 12}
+    assert r.json() == {"needs_setup": True, "setup_token_required": False, "trusted_header_login": False, "export_min_count": 11, "password_min_length": 12}
 
     r = await client.post(
         f"{API}/setup/initialize",
@@ -38,43 +38,34 @@ async def test_setup_status_and_initialize(client):
     assert r.status_code == 400
 
 
-async def test_the_first_admin_needs_the_token_of_this_boot(client, monkeypatch):
-    monkeypatch.setattr(settings, "setup_token", "")
-    monkeypatch.setattr(setup_token, "_token", None)
-    assert setup_token.arm() is True
-    token = setup_token.current()
-    assert len(token) >= 32
+async def test_a_configured_token_is_asked_for_the_first_admin(client, monkeypatch):
+    monkeypatch.setattr(settings, "setup_token", "chosen-by-the-operator")
     assert (await client.get(f"{API}/setup/status")).json()["setup_token_required"] is True
 
     account = {"username": "admin", "password": "pw-for-tests-only"}
-    for wrong in ({"setup_token": None}, {"setup_token": ""}, {"setup_token": "guess"}, {"setup_token": "é"}):
+    for wrong in ({}, {"setup_token": None}, {"setup_token": ""}, {"setup_token": "guess"}, {"setup_token": "é"}):
         r = await client.post(f"{API}/setup/initialize", json={**account, **wrong})
         assert r.status_code == 403, wrong
         assert r.json()["detail"]["code"] == "setup_token_invalid"
     assert (await client.get(f"{API}/setup/status")).json()["needs_setup"] is True
 
-    assert (await client.post(f"{API}/setup/initialize", json={**account, "setup_token": token})).status_code == 200
+    assert (await client.post(f"{API}/setup/initialize", json={**account, "setup_token": "chosen-by-the-operator"})).status_code == 200
     status = (await client.get(f"{API}/setup/status")).json()
     assert status["needs_setup"] is False
     assert status["setup_token_required"] is False
 
 
-async def test_no_first_admin_is_made_before_the_token_is_armed(client, monkeypatch):
-    monkeypatch.setattr(setup_token, "_token", None)
-    for candidate in (None, "", "anything"):
-        r = await client.post(f"{API}/setup/initialize", json={"username": "admin", "password": "pw-for-tests-only", "setup_token": candidate})
-        assert r.status_code == 403, candidate
-        assert r.json()["detail"]["code"] == "setup_token_invalid"
-    status = (await client.get(f"{API}/setup/status")).json()
-    assert status["needs_setup"] is True
-    assert status["setup_token_required"] is True
+def test_a_configured_token_matches_whatever_spaces_surround_it(monkeypatch):
+    monkeypatch.setattr(settings, "setup_token", " chosen\n")
+    assert setup_token.required() is True
+    assert setup_token.matches("chosen") is True
+    assert setup_token.matches("") is False
 
 
-async def test_a_configured_token_is_used_and_not_shown(client, monkeypatch):
-    monkeypatch.setattr(settings, "setup_token", "chosen-by-the-operator")
-    monkeypatch.setattr(setup_token, "_token", None)
-    assert setup_token.arm() is False
-    r = await client.post(f"{API}/setup/initialize", json={"username": "admin", "password": "pw-for-tests-only", "setup_token": "chosen-by-the-operator"})
+async def test_a_blank_token_is_no_token(client, monkeypatch):
+    monkeypatch.setattr(settings, "setup_token", "  ")
+    assert (await client.get(f"{API}/setup/status")).json()["setup_token_required"] is False
+    r = await client.post(f"{API}/setup/initialize", json={"username": "admin", "password": "pw-for-tests-only"})
     assert r.status_code == 200
 
 
@@ -145,7 +136,7 @@ async def test_concurrent_initialize_creates_one_admin(tmp_path, monkeypatch):
                 *(
                     client.post(
                         f"{API}/setup/initialize",
-                        json={"username": f"admin{i}", "password": "pw-for-tests-only", "setup_token": setup_token.current()},
+                        json={"username": f"admin{i}", "password": "pw-for-tests-only"},
                     )
                     for i in range(4)
                 )

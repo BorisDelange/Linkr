@@ -403,9 +403,11 @@ credential checked on the raw request (a session or kernel token's signature, a 
 key), else 401 before it is read: parsing JSON costs many times its size. Form uploads and
 raw streams pass, and enforce their own limits.
 
-Until `/setup/initialize` has run, whoever reaches the web port could claim the instance,
-so that route asks for a token only the server's log or `LINKR_SETUP_TOKEN` gives
-(`core/setup_token.py`).
+Until `/setup/initialize` has run, whoever reaches the web port can claim the instance.
+With `LINKR_SETUP_TOKEN` set, that route asks for it (`core/setup_token.py`); unset, the
+boot log warns while no account exists. A token generated at each boot and read in the
+log was required from 2.4.6 and dropped: people installing Linkr could not find it, and
+the instance to claim is still empty. An install others can reach first should set it.
 
 ## Not built, by decision
 

@@ -56,7 +56,7 @@ class TokenResponse(BaseModel):
 
 class SetupStatusResponse(BaseModel):
     needs_setup: bool
-    # Whoever creates the first administrator shows the token from the server's log.
+    # LINKR_SETUP_TOKEN is set: whoever creates the first administrator must give it.
     setup_token_required: bool = False
     # The front proxy authenticates: try /auth/trusted-login before the form.
     trusted_header_login: bool = False
